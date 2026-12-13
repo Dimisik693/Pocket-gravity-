@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -122,7 +123,7 @@ fun MainScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             contentPadding = PaddingValues(vertical = 8.dp)
                         ) {
-                            items(state.sessions, key = { it.id }) { session ->
+                            itemsIndexed(state.sessions, key = { idx, s -> "${s.id}_$idx" }) { _, session ->
                                 val isActive = session.id == state.activeSessionId
                                 Surface(
                                     color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent,
@@ -260,7 +261,9 @@ fun MainScreen(
                         2 -> JdkTab(state = state, viewModel = viewModel)
                         3 -> SettingsTab(
                             state = state,
-                            onCheckKey = { key, url -> viewModel.checkApiKeyAndLoadModels(key, url) },
+                            onCheckKey = { key, url, prov, accId, gwId ->
+                                viewModel.checkApiKeyAndLoadModels(key, url, prov, accId, gwId)
+                            },
                             onSave = { viewModel.updateSettings(it) },
                             onSaveProfile = { viewModel.saveCurrentAsProfile(it) },
                             onSelectProfile = { viewModel.selectProfile(it) },
@@ -478,7 +481,7 @@ private fun AgentChatTab(
 
     LaunchedEffect(state.messages.size, state.isRunning) {
         if (state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.size - 1)
+            runCatching { listState.scrollToItem(state.messages.size - 1) }
         }
     }
 
@@ -507,7 +510,7 @@ private fun AgentChatTab(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(vertical = 12.dp)
             ) {
-                items(state.messages, key = { it.id }) { msg ->
+                itemsIndexed(state.messages, key = { idx, m -> "${m.id}_$idx" }) { _, msg ->
                     ChatBubble(msg = msg, onApprove = onApprove, onRevert = { onRevertChange(msg.id) })
                 }
                 if (state.isRunning) {
@@ -965,16 +968,26 @@ private fun FilesTab(
                                 return true
                             }
                         }
+                        tag = state.webPreviewUrl
                         loadUrl(state.webPreviewUrl)
                         webViewRef = this
                     }
                 },
                 update = { wv ->
-                    if (wv.url != state.webPreviewUrl) {
+                    if (wv.tag != state.webPreviewUrl) {
+                        wv.tag = state.webPreviewUrl
                         wv.loadUrl(state.webPreviewUrl)
                     }
                 }
             )
+            DisposableEffect(Unit) {
+                onDispose {
+                    runCatching {
+                        webViewRef?.stopLoading()
+                        webViewRef?.destroy()
+                    }
+                }
+            }
             if (showConsole) {
                 Surface(
                     color = Color(0xFF0D1117),
@@ -1211,7 +1224,7 @@ private fun FilesTab(
             )
         }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(state.files, key = { it.relativePath }) { item ->
+            itemsIndexed(state.files, key = { idx, f -> "${f.isDirectory}:${f.relativePath}_$idx" }) { _, item ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1314,7 +1327,7 @@ private fun JdkTab(
 @Composable
 private fun SettingsTab(
     state: MainUiState,
-    onCheckKey: (String, String) -> Unit,
+    onCheckKey: (String, String, LlmProvider?, String, String) -> Unit,
     onSave: (AppSettings) -> Unit,
     onSaveProfile: (String) -> Unit,
     onSelectProfile: (String) -> Unit,
@@ -1323,12 +1336,78 @@ private fun SettingsTab(
 ) {
     var apiKey by remember(state.settings) { mutableStateOf(state.settings.apiKey) }
     var customUrl by remember(state.settings) { mutableStateOf(state.settings.customBaseUrl) }
+    var cfAccountId by remember(state.settings) { mutableStateOf(state.settings.cloudflareAccountId) }
+    var cfGatewayId by remember(state.settings) { mutableStateOf(state.settings.cloudflareGatewayId) }
+    var selectedProviderOverride by remember(state.settings.provider) {
+        mutableStateOf(
+            if (state.settings.provider == LlmProvider.CLOUDFLARE_WORKERS_AI ||
+                state.settings.provider == LlmProvider.CLOUDFLARE_AI_GATEWAY
+            ) state.settings.provider else null
+        )
+    }
     var selectedModel by remember(state.settings) { mutableStateOf(state.settings.modelName) }
     var autoApprove by remember(state.settings) { mutableStateOf(state.settings.autoApproveWrites) }
     var showThoughts by remember(state.settings) { mutableStateOf(state.settings.showThoughts) }
     var maxSteps by remember(state.settings) { mutableStateOf(state.settings.maxSteps.toString()) }
     var dropdownExpanded by remember { mutableStateOf(false) }
     var savedBanner by remember { mutableStateOf(false) }
+    var showCfIdDialog by remember(state.needsCloudflareAccountId, state.needsCloudflareGatewayId) {
+        mutableStateOf(state.needsCloudflareAccountId || state.needsCloudflareGatewayId)
+    }
+
+    val isCloudflareActive = selectedProviderOverride == LlmProvider.CLOUDFLARE_WORKERS_AI ||
+        selectedProviderOverride == LlmProvider.CLOUDFLARE_AI_GATEWAY ||
+        state.settings.provider == LlmProvider.CLOUDFLARE_WORKERS_AI ||
+        state.settings.provider == LlmProvider.CLOUDFLARE_AI_GATEWAY ||
+        customUrl.contains("cloudflare.com", ignoreCase = true) ||
+        state.needsCloudflareAccountId ||
+        state.needsCloudflareGatewayId
+
+    val isCloudflareGateway = selectedProviderOverride == LlmProvider.CLOUDFLARE_AI_GATEWAY ||
+        state.settings.provider == LlmProvider.CLOUDFLARE_AI_GATEWAY ||
+        customUrl.contains("gateway.ai.cloudflare.com", ignoreCase = true) ||
+        state.needsCloudflareGatewayId
+
+    if (showCfIdDialog) {
+        AlertDialog(
+            onDismissRequest = { showCfIdDialog = false },
+            title = { Text("Требуется Cloudflare ID") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Обнаружен Cloudflare API. Укажите Account ID${if (isCloudflareGateway) " и Gateway ID" else ""} для подключения:",
+                        fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = cfAccountId,
+                        onValueChange = { cfAccountId = it },
+                        label = { Text("Cloudflare Account ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (isCloudflareGateway) {
+                        OutlinedTextField(
+                            value = cfGatewayId,
+                            onValueChange = { cfGatewayId = it },
+                            label = { Text("Cloudflare Gateway ID") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showCfIdDialog = false
+                    val prov = selectedProviderOverride ?: if (isCloudflareGateway) LlmProvider.CLOUDFLARE_AI_GATEWAY else LlmProvider.CLOUDFLARE_WORKERS_AI
+                    onCheckKey(apiKey, customUrl, prov, cfAccountId, cfGatewayId)
+                }) { Text("Применить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCfIdDialog = false }) { Text("Позже") }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -1342,7 +1421,7 @@ private fun SettingsTab(
         OutlinedTextField(
             value = apiKey,
             onValueChange = { apiKey = it; savedBanner = false },
-            label = { Text("API Key (NVIDIA / Gemini / OpenAI / Claude / Groq / OpenRouter)") },
+            label = { Text("API Key (Gemini / OpenAI / Cloudflare / Groq / OpenRouter / NVIDIA)") },
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
@@ -1351,17 +1430,82 @@ private fun SettingsTab(
         OutlinedTextField(
             value = customUrl,
             onValueChange = { customUrl = it; savedBanner = false },
-            label = { Text("Custom Base URL (необязательно, например Ollama)") },
+            label = { Text("Custom Base URL (необязательно, например Ollama или Cloudflare)") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
 
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = selectedProviderOverride == null,
+                onClick = { selectedProviderOverride = null; savedBanner = false },
+                label = { Text("Авто-определение") }
+            )
+            FilterChip(
+                selected = selectedProviderOverride == LlmProvider.CLOUDFLARE_WORKERS_AI,
+                onClick = { selectedProviderOverride = LlmProvider.CLOUDFLARE_WORKERS_AI; savedBanner = false },
+                label = { Text("Cloudflare Workers AI") }
+            )
+            FilterChip(
+                selected = selectedProviderOverride == LlmProvider.CLOUDFLARE_AI_GATEWAY,
+                onClick = { selectedProviderOverride = LlmProvider.CLOUDFLARE_AI_GATEWAY; savedBanner = false },
+                label = { Text("Cloudflare AI API") }
+            )
+        }
+
+        if (isCloudflareActive) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (cfAccountId.isBlank()) {
+                            "Обнаружен Cloudflare API — введите Account ID"
+                        } else {
+                            "Настройки Cloudflare"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (cfAccountId.isBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    OutlinedTextField(
+                        value = cfAccountId,
+                        onValueChange = { cfAccountId = it; savedBanner = false },
+                        label = { Text("Cloudflare Account ID") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    if (isCloudflareGateway) {
+                        OutlinedTextField(
+                            value = cfGatewayId,
+                            onValueChange = { cfGatewayId = it; savedBanner = false },
+                            label = { Text("Cloudflare Gateway ID") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                    }
+                }
+            }
+        }
+
         OutlinedButton(
-            onClick = { onCheckKey(apiKey, customUrl) },
+            onClick = { onCheckKey(apiKey, customUrl, selectedProviderOverride, cfAccountId, cfGatewayId) },
             enabled = !state.isCheckingKey,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (state.isCheckingKey) "Определение сервиса..." else if (apiKey.isBlank() && customUrl.isBlank()) "Использовать OpenCode Free (без ключа)" else "Определить сервис и загрузить модели")
+            Text(
+                if (state.isCheckingKey) "Определение сервиса..."
+                else if (apiKey.isBlank() && customUrl.isBlank() && selectedProviderOverride == null) "Использовать OpenCode Free (без ключа)"
+                else "Определить сервис и загрузить модели"
+            )
         }
 
         val tierColor = when (state.keyTier) {
@@ -1446,11 +1590,21 @@ private fun SettingsTab(
             onClick = {
                 val cleanKey = apiKey.trim()
                 val cleanUrl = customUrl.trim()
-                val keyOrUrlChanged = cleanKey != state.settings.apiKey || cleanUrl != state.settings.customBaseUrl
+                val cleanAcc = cfAccountId.trim()
+                val cleanGw = cfGatewayId.trim()
+                val targetProv = selectedProviderOverride ?: state.settings.provider
+                val keyOrUrlChanged = cleanKey != state.settings.apiKey ||
+                    cleanUrl != state.settings.customBaseUrl ||
+                    cleanAcc != state.settings.cloudflareAccountId ||
+                    cleanGw != state.settings.cloudflareGatewayId ||
+                    selectedProviderOverride != null
                 onSave(
                     state.settings.copy(
                         apiKey = cleanKey,
                         customBaseUrl = cleanUrl,
+                        cloudflareAccountId = cleanAcc,
+                        cloudflareGatewayId = cleanGw,
+                        provider = targetProv,
                         modelName = selectedModel.trim().ifEmpty { "gemini-4-hydrogen" },
                         autoApproveWrites = autoApprove,
                         showThoughts = showThoughts,
@@ -1458,7 +1612,7 @@ private fun SettingsTab(
                     )
                 )
                 if (keyOrUrlChanged) {
-                    onCheckKey(cleanKey, cleanUrl)
+                    onCheckKey(cleanKey, cleanUrl, selectedProviderOverride, cleanAcc, cleanGw)
                 }
                 savedBanner = true
             },
@@ -1554,6 +1708,9 @@ private class CodeSyntaxTransformation : VisualTransformation {
 
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
+        if (raw.length > 12_000) {
+            return TransformedText(text, OffsetMapping.Identity)
+        }
         val annotated = buildAnnotatedString {
             append(raw)
             numberRegex.findAll(raw).forEach { m ->

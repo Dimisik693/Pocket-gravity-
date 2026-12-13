@@ -35,7 +35,10 @@ data class ProviderDetectionResult(
     val provider: LlmProvider,
     val tier: ApiKeyTier,
     val models: List<ModelOption>,
-    val statusMessage: String
+    val statusMessage: String,
+    val needsCloudflareAccountId: Boolean = false,
+    val needsCloudflareGatewayId: Boolean = false,
+    val detectedAccountId: String = ""
 )
 
 class UniversalLlmClient {
@@ -60,18 +63,59 @@ class UniversalLlmClient {
         ModelOption("gemini-2.5-pro", "Gemini 2.5 Pro", LlmProvider.GEMINI, true, "Глубокое рассуждение (Paid)")
     )
 
+    val cloudflareWorkersAiCurated: List<ModelOption> = listOf(
+        ModelOption("@cf/meta/llama-3.3-70b-instruct-fp8-fast", "Llama 3.3 70B Instruct FP8", LlmProvider.CLOUDFLARE_WORKERS_AI, false, "Cloudflare Workers AI"),
+        ModelOption("@cf/qwen/qwen2.5-coder-32b-instruct", "Qwen 2.5 Coder 32B", LlmProvider.CLOUDFLARE_WORKERS_AI, false, "Cloudflare Workers AI (Кодинг)"),
+        ModelOption("@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", "DeepSeek R1 Distill Qwen 32B", LlmProvider.CLOUDFLARE_WORKERS_AI, false, "Cloudflare Workers AI (Рассуждения)"),
+        ModelOption("@cf/meta/llama-3.1-8b-instruct", "Llama 3.1 8B Instruct", LlmProvider.CLOUDFLARE_WORKERS_AI, false, "Cloudflare Workers AI (Быстрая)"),
+        ModelOption("@cf/mistralai/mistral-small-3.1-24b-instruct", "Mistral Small 3.1 24B", LlmProvider.CLOUDFLARE_WORKERS_AI, false, "Cloudflare Workers AI"),
+        ModelOption("@cf/google/gemma-3-12b-it", "Gemma 3 12B IT", LlmProvider.CLOUDFLARE_WORKERS_AI, false, "Cloudflare Workers AI")
+    )
+
+    val cloudflareGatewayCurated: List<ModelOption> = listOf(
+        ModelOption("workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast", "Workers AI: Llama 3.3 70B", LlmProvider.CLOUDFLARE_AI_GATEWAY, false, "Cloudflare AI Gateway (/compat)"),
+        ModelOption("workers-ai/@cf/qwen/qwen2.5-coder-32b-instruct", "Workers AI: Qwen 2.5 Coder 32B", LlmProvider.CLOUDFLARE_AI_GATEWAY, false, "Cloudflare AI Gateway (/compat)"),
+        ModelOption("openai/gpt-4o-mini", "OpenAI GPT-4o Mini", LlmProvider.CLOUDFLARE_AI_GATEWAY, true, "Cloudflare AI Gateway (/compat)"),
+        ModelOption("anthropic/claude-sonnet-4-20250514", "Anthropic Claude Sonnet 4", LlmProvider.CLOUDFLARE_AI_GATEWAY, true, "Cloudflare AI Gateway (/compat)"),
+        ModelOption("google-ai-studio/gemini-2.5-flash", "Google Gemini 2.5 Flash", LlmProvider.CLOUDFLARE_AI_GATEWAY, false, "Cloudflare AI Gateway (/compat)"),
+        ModelOption("groq/llama-3.3-70b-versatile", "Groq Llama 3.3 70B", LlmProvider.CLOUDFLARE_AI_GATEWAY, false, "Cloudflare AI Gateway (/compat)")
+    )
+
     suspend fun detectProviderAndModels(
         apiKey: String,
-        customBaseUrl: String = ""
+        customBaseUrl: String = "",
+        preferredProvider: LlmProvider? = null,
+        cloudflareAccountId: String = "",
+        cloudflareGatewayId: String = ""
     ): Result<ProviderDetectionResult> = withContext(Dispatchers.IO) {
         runCatching {
             val key = apiKey.trim()
-            if (key.isBlank() && customBaseUrl.isBlank()) {
+            val url = customBaseUrl.trim().trimEnd('/')
+            if (key.isBlank() && url.isBlank() && preferredProvider != LlmProvider.CLOUDFLARE_WORKERS_AI && preferredProvider != LlmProvider.CLOUDFLARE_AI_GATEWAY) {
                 return@runCatching detectOpenCodeFreeModels()
             }
 
-            if (customBaseUrl.isNotBlank()) {
-                val models = fetchOpenAiCompatibleModels(customBaseUrl.trim().trimEnd('/'), key, LlmProvider.CUSTOM)
+            if (url.contains("gateway.ai.cloudflare.com", ignoreCase = true)) {
+                return@runCatching detectCloudflareModels(
+                    provider = LlmProvider.CLOUDFLARE_AI_GATEWAY,
+                    key = key,
+                    accountIdInput = cloudflareAccountId,
+                    gatewayIdInput = cloudflareGatewayId,
+                    customUrl = url
+                )
+            }
+            if (url.contains("api.cloudflare.com", ignoreCase = true)) {
+                return@runCatching detectCloudflareModels(
+                    provider = LlmProvider.CLOUDFLARE_WORKERS_AI,
+                    key = key,
+                    accountIdInput = cloudflareAccountId,
+                    gatewayIdInput = cloudflareGatewayId,
+                    customUrl = url
+                )
+            }
+
+            if (url.isNotBlank()) {
+                val models = fetchOpenAiCompatibleModels(url, key, LlmProvider.CUSTOM)
                 return@runCatching ProviderDetectionResult(
                     provider = LlmProvider.CUSTOM,
                     tier = ApiKeyTier.PAID,
@@ -81,16 +125,27 @@ class UniversalLlmClient {
             }
 
             val guessedProvider = when {
+                preferredProvider == LlmProvider.CLOUDFLARE_WORKERS_AI || preferredProvider == LlmProvider.CLOUDFLARE_AI_GATEWAY -> preferredProvider
                 key.startsWith("nvapi-") -> LlmProvider.NVIDIA
                 key.startsWith("AIza") -> LlmProvider.GEMINI
                 key.startsWith("sk-ant-") -> LlmProvider.ANTHROPIC
                 key.startsWith("gsk_") -> LlmProvider.GROQ
                 key.startsWith("sk-or-v1-") || key.startsWith("sk-or-") -> LlmProvider.OPENROUTER
                 key.startsWith("xai-") -> LlmProvider.XAI
+                isCloudflareToken(key) -> LlmProvider.CLOUDFLARE_WORKERS_AI
                 else -> detectOpenAiOrDeepSeek(key)
             }
 
             when (guessedProvider) {
+                LlmProvider.CLOUDFLARE_WORKERS_AI, LlmProvider.CLOUDFLARE_AI_GATEWAY -> {
+                    detectCloudflareModels(
+                        provider = guessedProvider,
+                        key = key,
+                        accountIdInput = cloudflareAccountId,
+                        gatewayIdInput = cloudflareGatewayId,
+                        customUrl = ""
+                    )
+                }
                 LlmProvider.NVIDIA -> {
                     val models = fetchOpenAiCompatibleModels("https://integrate.api.nvidia.com/v1", key, LlmProvider.NVIDIA)
                     ProviderDetectionResult(LlmProvider.NVIDIA, ApiKeyTier.FREE, models, "Сервис: NVIDIA NIM • моделей: ${models.size}")
@@ -119,6 +174,126 @@ class UniversalLlmClient {
                 }
             }
         }
+    }
+
+    private fun isCloudflareToken(key: String): Boolean {
+        if (key.isBlank()) return false
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://api.cloudflare.com/client/v4/user/tokens/verify")
+                .header("Authorization", "Bearer $key")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val body = resp.body?.string().orEmpty()
+                JSONObject(body).optBoolean("success", false)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun tryFetchCloudflareAccountId(key: String): String {
+        if (key.isBlank()) return ""
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://api.cloudflare.com/client/v4/accounts?per_page=1")
+                .header("Authorization", "Bearer $key")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("result") ?: return@use ""
+                if (arr.length() > 0) arr.getJSONObject(0).optString("id", "") else ""
+            }
+        }.getOrDefault("")
+    }
+
+    private fun detectCloudflareModels(
+        provider: LlmProvider,
+        key: String,
+        accountIdInput: String,
+        gatewayIdInput: String,
+        customUrl: String
+    ): ProviderDetectionResult {
+        var accId = accountIdInput.trim()
+        var gwId = gatewayIdInput.trim()
+
+        if (accId.isBlank() && customUrl.isNotBlank()) {
+            Regex("/accounts/([a-fA-F0-9]{16,64})").find(customUrl)?.groupValues?.getOrNull(1)?.let { accId = it }
+            Regex("gateway\.ai\.cloudflare\.com/v1/([^/]+)/([^/]+)").find(customUrl)?.let { m ->
+                if (accId.isBlank()) accId = m.groupValues.getOrNull(1).orEmpty()
+                if (gwId.isBlank()) gwId = m.groupValues.getOrNull(2).orEmpty()
+            }
+        }
+
+        if (accId.isBlank() && key.isNotBlank()) {
+            accId = tryFetchCloudflareAccountId(key)
+        }
+
+        if (accId.isBlank()) {
+            val models = if (provider == LlmProvider.CLOUDFLARE_AI_GATEWAY) cloudflareGatewayCurated else cloudflareWorkersAiCurated
+            return ProviderDetectionResult(
+                provider = provider,
+                tier = ApiKeyTier.FREE,
+                models = models,
+                statusMessage = "Обнаружен Cloudflare API! Введите Cloudflare Account ID.",
+                needsCloudflareAccountId = true,
+                needsCloudflareGatewayId = provider == LlmProvider.CLOUDFLARE_AI_GATEWAY && gwId.isBlank(),
+                detectedAccountId = ""
+            )
+        }
+
+        if (provider == LlmProvider.CLOUDFLARE_AI_GATEWAY) {
+            if (gwId.isBlank()) {
+                return ProviderDetectionResult(
+                    provider = provider,
+                    tier = ApiKeyTier.FREE,
+                    models = cloudflareGatewayCurated,
+                    statusMessage = "Для Cloudflare AI Gateway введите Gateway ID.",
+                    needsCloudflareAccountId = false,
+                    needsCloudflareGatewayId = true,
+                    detectedAccountId = accId
+                )
+            }
+            return ProviderDetectionResult(
+                provider = LlmProvider.CLOUDFLARE_AI_GATEWAY,
+                tier = ApiKeyTier.FREE,
+                models = cloudflareGatewayCurated,
+                statusMessage = "Сервис: Cloudflare AI Gateway • Account ID: ${accId.take(8)}…",
+                detectedAccountId = accId
+            )
+        }
+
+        val liveModels = runCatching {
+            val req = Request.Builder()
+                .url("https://api.cloudflare.com/client/v4/accounts/$accId/ai/models/search?task=Text%20Generation&per_page=50")
+                .header("Authorization", "Bearer $key")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("result") ?: JSONArray()
+                val out = mutableListOf<ModelOption>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val name = obj.optString("name")
+                    if (name.isNotBlank()) {
+                        out.add(ModelOption(name, name.removePrefix("@cf/"), LlmProvider.CLOUDFLARE_WORKERS_AI, false, "Cloudflare Workers AI"))
+                    }
+                }
+                out
+            }
+        }.getOrDefault(emptyList())
+
+        val knownIds = cloudflareWorkersAiCurated.map { it.id }.toSet()
+        val merged = (cloudflareWorkersAiCurated + liveModels.filter { it.id !in knownIds }).take(100)
+        return ProviderDetectionResult(
+            provider = LlmProvider.CLOUDFLARE_WORKERS_AI,
+            tier = ApiKeyTier.FREE,
+            models = merged,
+            statusMessage = "Сервис: Cloudflare Workers AI • моделей: ${merged.size}",
+            detectedAccountId = accId
+        )
     }
 
     private fun detectOpenCodeFreeModels(): ProviderDetectionResult {
@@ -296,6 +471,9 @@ class UniversalLlmClient {
         systemPrompt: String,
         includeTools: Boolean = true,
         includeThoughts: Boolean = true,
+        cloudflareAccountId: String = "",
+        cloudflareGatewayId: String = "",
+        skipWaitOn429: Boolean = false,
         onStatusText: (String) -> Unit = {},
         onPartialText: (String) -> Unit = {},
         onPartialThoughts: (String) -> Unit = {}
@@ -314,24 +492,32 @@ class UniversalLlmClient {
                 )
                 else -> streamOpenAiCompatible(
                     provider, apiKey, customBaseUrl, modelName, conversation,
-                    systemPrompt, includeTools, onPartialText, onPartialThoughts
+                    systemPrompt, includeTools, cloudflareAccountId, cloudflareGatewayId,
+                    onPartialText, onPartialThoughts
                 )
             }
 
             if (result.isSuccess) return@withContext result
 
             val errMsg = result.exceptionOrNull()?.message.orEmpty()
-            val isHttp429 = errMsg.startsWith("API ошибка 429") || errMsg.startsWith("Anthropic ошибка 429")
+            val lower = errMsg.lowercase()
+            val isHttp429 = errMsg.startsWith("API ошибка 429") ||
+                errMsg.startsWith("Anthropic ошибка 429") ||
+                lower.contains("error 429") ||
+                lower.contains("http 429") ||
+                lower.contains("status 429") ||
+                lower.contains("too many requests") ||
+                lower.contains("rate_limit") ||
+                lower.contains("rate limit")
             if (isHttp429) {
-                val lower = errMsg.lowercase()
                 val q = '"'
                 val isHardBlock = lower.contains("${q}limit${q}: 0") ||
                     lower.contains("${q}limit${q}:0") ||
                     lower.contains("freeusagelimiterror") ||
                     lower.contains("insufficient_quota")
-                if (isHardBlock) {
+                if (isHardBlock || skipWaitOn429) {
                     return@withContext Result.failure(
-                        IllegalStateException("Лимит/баланс API (429): ${errMsg.take(320)}")
+                        IllegalStateException("Лимит/ошибка 429: ${errMsg.take(320)}")
                     )
                 }
                 if (attempt < 2) {
@@ -469,6 +655,8 @@ class UniversalLlmClient {
         messages: JSONArray,
         systemPrompt: String,
         includeTools: Boolean,
+        cloudflareAccountId: String = "",
+        cloudflareGatewayId: String = "",
         onPartialText: (String) -> Unit,
         onPartialThoughts: (String) -> Unit
     ): Result<LlmTurnResult> = runCatching {
@@ -479,6 +667,17 @@ class UniversalLlmClient {
             LlmProvider.OPENROUTER -> "https://openrouter.ai/api/v1"
             LlmProvider.DEEPSEEK -> "https://api.deepseek.com/v1"
             LlmProvider.XAI -> "https://api.x.ai/v1"
+            LlmProvider.CLOUDFLARE_WORKERS_AI -> {
+                val acc = cloudflareAccountId.trim()
+                require(acc.isNotBlank()) { "Для Cloudflare Workers AI укажите Account ID в настройках." }
+                "https://api.cloudflare.com/client/v4/accounts/$acc/ai/v1"
+            }
+            LlmProvider.CLOUDFLARE_AI_GATEWAY -> {
+                val acc = cloudflareAccountId.trim()
+                val gw = cloudflareGatewayId.trim()
+                require(acc.isNotBlank() && gw.isNotBlank()) { "Для Cloudflare AI Gateway укажите Account ID и Gateway ID в настройках." }
+                "https://gateway.ai.cloudflare.com/v1/$acc/$gw/compat"
+            }
             LlmProvider.CUSTOM -> customBaseUrl.trim().trimEnd('/')
             else -> "https://api.openai.com/v1"
         }

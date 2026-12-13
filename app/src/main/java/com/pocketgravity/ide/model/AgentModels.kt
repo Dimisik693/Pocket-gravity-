@@ -78,6 +78,8 @@ enum class LlmProvider(val displayName: String) {
     OPENROUTER("OpenRouter"),
     DEEPSEEK("DeepSeek"),
     XAI("xAI (Grok)"),
+    CLOUDFLARE_WORKERS_AI("Cloudflare Workers AI"),
+    CLOUDFLARE_AI_GATEWAY("Cloudflare AI (Gateway)"),
     CUSTOM("Custom OpenAI-API")
 }
 
@@ -99,6 +101,8 @@ data class AppSettings(
     val apiKey: String = "",
     val provider: LlmProvider = LlmProvider.OPENCODE_FREE,
     val customBaseUrl: String = "",
+    val cloudflareAccountId: String = "",
+    val cloudflareGatewayId: String = "",
     val modelName: String = "big-pickle",
     val autoApproveWrites: Boolean = true,
     val showThoughts: Boolean = true,
@@ -134,5 +138,7 @@ data class ApiProfile(
     val apiKey: String,
     val provider: LlmProvider,
     val customBaseUrl: String = "",
+    val cloudflareAccountId: String = "",
+    val cloudflareGatewayId: String = "",
     val modelName: String
 )
