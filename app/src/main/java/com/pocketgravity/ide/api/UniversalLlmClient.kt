@@ -357,9 +357,6 @@ class UniversalLlmClient {
         if (!resp.isSuccessful) {
             val errBody = resp.body?.string().orEmpty()
             val retryHdr = resp.header("Retry-After")?.let { "Retry after ${it}s. " }.orEmpty()
-            if (resp.code == 404 && provider == LlmProvider.NVIDIA) {
-                error("NVIDIA 404 (модель '$modelName' не найдена или у аккаунта на build.nvidia.com не включены Public API Endpoints). Попробуйте выбрать в Настройках другую модель или проверьте права ключа на build.nvidia.com.")
-            }
             error("API ошибка ${resp.code}: $retryHdr$errBody")
         }
 
