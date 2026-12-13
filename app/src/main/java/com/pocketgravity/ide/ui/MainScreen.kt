@@ -999,8 +999,7 @@ private fun FilesTab(
         val isModified = editedValue.text != state.selectedFileContent
         val isHtml = state.selectedFilePath.endsWith(".html", ignoreCase = true) ||
             state.selectedFilePath.endsWith(".htm", ignoreCase = true)
-        val lineCount = remember(editedValue.text) { editedValue.text.count { it == '
-' } + 1 }
+        val lineCount = remember(editedValue.text) { editedValue.text.count { it == '\n' } + 1 }
         val qChar = '"'
         val quickSymbols = remember { listOf("{", "}", "(", ")", "[", "]", ";", "=", qChar.toString(), "'", "<", ">", "/", "->", "    ") }
 
