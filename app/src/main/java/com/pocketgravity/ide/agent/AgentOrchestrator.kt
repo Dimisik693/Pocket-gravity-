@@ -484,17 +484,13 @@ class AgentOrchestrator(
         val resolvedTask = resolveAtFileMentions(taskPrompt, folderUri, extraFolders)
         val fileTree = fileManager.listFiles(folderUri, "", recursive = true, maxDepth = 3)
             .getOrDefault(emptyList())
-            .joinToString("
-") { if (it.isDirectory) "[DIR] ${it.relativePath}" else it.relativePath }
+            .joinToString("\n") { if (it.isDirectory) "[DIR] ${it.relativePath}" else it.relativePath }
 
         var activeSettings = settings
         val planPrompt =
             "Оцени сложность задачи и выбери число конкурирующих агентов от 2 до 5 (оптимально 2-3 для скорости). " +
-            "Верни СТРОГО JSON: {"count": 3, "roles": ["Архитектор", "Инженер", "Ревьюер"]}.
-" +
-            "Задача: $resolvedTask
-Файлы:
-${fileTree.take(3000)}"
+            "Верни СТРОГО JSON: {\"count\": 3, \"roles\": [\"Архитектор\", \"Инженер\", \"Ревьюер\"]}.\n" +
+            "Задача: $resolvedTask\nФайлы:\n${fileTree.take(3000)}"
 
         val (planResult, postPlanSettings) = callSimpleWith429Fallback(
             initialSettings = activeSettings,
@@ -547,20 +543,14 @@ ${fileTree.take(3000)}"
 
             proposals.add(agentResult)
             if (agentResult.plannedMutations.isNotEmpty()) {
-                val diffDesc = agentResult.plannedMutations.joinToString("
-") { "${it.name}: ${it.args.optString("path")}" }
-                bestSoFarText = "Предыдущий участник ($roleName) предложил:
-${agentResult.summary.take(1000)}
-Файлы:
-$diffDesc"
+                val diffDesc = agentResult.plannedMutations.joinToString("\n") { "${it.name}: ${it.args.optString("path")}" }
+                bestSoFarText = "Предыдущий участник ($roleName) предложил:\n${agentResult.summary.take(1000)}\nФайлы:\n$diffDesc"
             }
 
             onMessage(
                 ChatMessage(
                     role = MessageRole.ASSISTANT,
-                    text = "[Агент ${idx + 1}/$agentCount • $roleName]
-${agentResult.summary}
-Предложено изменений файлов: ${agentResult.plannedMutations.size}",
+                    text = "[Агент ${idx + 1}/$agentCount • $roleName]\n${agentResult.summary}\nПредложено изменений файлов: ${agentResult.plannedMutations.size}",
                     thoughts = agentResult.thoughts
                 )
             )
@@ -579,9 +569,7 @@ ${agentResult.summary}
         onMessage(
             ChatMessage(
                 role = MessageRole.ARENA_SUMMARY,
-                text = "Победитель Арены: Агент #${winner.agentIndex} (${winner.roleName}).
-Причина: $reason
-Применяю изменения (${winner.plannedMutations.size})..."
+                text = "Победитель Арены: Агент #${winner.agentIndex} (${winner.roleName}).\nПричина: $reason\nПрименяю изменения (${winner.plannedMutations.size})..."
             )
         )
 
@@ -626,20 +614,13 @@ ${agentResult.summary}
         onStatusText: (String) -> Unit
     ): Pair<ArenaProposal, AppSettings> {
         val sys = buildSystemPrompt(settings.targetJdkVersion, extraFolders, recentMemory) +
-            "
-Ты участник Арены #$agentIndex в роли '$roleName'. " +
+            "\nТы участник Арены #$agentIndex в роли '$roleName'. " +
             "ОБЯЗАТЕЛЬНО изучи нужные файлы через read_file и вызови write_file или patch_file с готовым кодом — без вызова write_file/patch_file решение не будет применено!"
 
         val userMsg = buildString {
-            append("Задача: $taskPrompt
-
-Структура проекта:
-${fileTreeSnapshot.take(2500)}")
+            append("Задача: $taskPrompt\n\nСтруктура проекта:\n${fileTreeSnapshot.take(2500)}")
             if (previousProposal.isNotBlank()) {
-                append("
-
-$previousProposal
-Улучши это решение или предложи более качественное.")
+                append("\n\n$previousProposal\nУлучши это решение или предложи более качественное.")
             }
         }
 
@@ -742,8 +723,7 @@ $previousProposal
                     "list_files" -> {
                         val (targetUri, rel) = fileManager.resolveFolderUri(folderUri, extraFolders, call.args.optString("path", ""))
                         fileManager.listFiles(targetUri, rel, call.args.optBoolean("recursive", false))
-                            .fold(onSuccess = { l -> l.joinToString("
-") { it.relativePath } }, onFailure = { "Ошибка: ${it.message}" })
+                            .fold(onSuccess = { l -> l.joinToString("\n") { it.relativePath } }, onFailure = { "Ошибка: ${it.message}" })
                     }
                     "read_file" -> {
                         val rawPath = call.args.optString("path", "")
@@ -808,22 +788,16 @@ $previousProposal
         autoFallback429: Boolean,
         onStatusText: (String) -> Unit
     ): Pair<ArenaProposal, String> {
-        val sb = StringBuilder("Задача: $taskPrompt
-
-Решения финалистов:
-")
+        val sb = StringBuilder("Задача: $taskPrompt\n\nРешения финалистов:\n")
         proposals.forEachIndexed { idx, p ->
             val changes = p.plannedMutations.joinToString("; ") { call ->
                 val path = call.args.optString("path")
                 val body = call.args.optString("content", call.args.optString("replacement_text")).take(400)
                 "${call.name}($path): $body"
             }
-            sb.append("[$idx] Агент #${p.agentIndex} (${p.roleName}): ${p.summary.take(350)}
-Изменения: $changes
-
-")
+            sb.append("[$idx] Агент #${p.agentIndex} (${p.roleName}): ${p.summary.take(350)}\nИзменения: $changes\n\n")
         }
-        sb.append("Выбери лучший вариант и верни СТРОГО JSON: {"winnerIndex": 0, "reason": "краткое объяснение на русском"}")
+        sb.append("Выбери лучший вариант и верни СТРОГО JSON: {\"winnerIndex\": 0, \"reason\": \"краткое объяснение на русском\"}")
 
         val (judgeRes, _) = callSimpleWith429Fallback(
             initialSettings = settings,
