@@ -2,9 +2,14 @@ package com.pocketgravity.ide.files
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
+import com.pocketgravity.ide.model.AttachmentKind
+import com.pocketgravity.ide.model.ChatAttachment
 import com.pocketgravity.ide.model.DiffResult
+import com.pocketgravity.ide.model.ExtraFolder
 import com.pocketgravity.ide.model.FileItem
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -14,6 +19,71 @@ class SafFileManager(private val context: Context) {
     fun getRootName(treeUri: Uri): String {
         val root = DocumentFile.fromTreeUri(context, treeUri)
         return root?.name ?: "Выбранная папка"
+    }
+
+    fun resolveFolderUri(
+        mainUri: Uri,
+        extraFolders: List<ExtraFolder>,
+        rawPath: String
+    ): Pair<Uri, String> {
+        val trimmed = rawPath.trim()
+        if (trimmed.startsWith("@")) {
+            val slashIdx = trimmed.indexOf('/')
+            val alias = if (slashIdx > 0) trimmed.substring(1, slashIdx) else trimmed.substring(1)
+            val rest = if (slashIdx > 0) trimmed.substring(slashIdx + 1) else ""
+            val match = extraFolders.firstOrNull {
+                it.alias.equals(alias, ignoreCase = true) || it.name.equals(alias, ignoreCase = true)
+            }
+            if (match != null) return match.uri to rest
+        }
+        return mainUri to trimmed
+    }
+
+    fun readAttachmentFromUri(uri: Uri, forcedKind: AttachmentKind? = null): Result<ChatAttachment> = runCatching {
+        val resolver = context.contentResolver
+        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        var name = "attachment"
+        var size = 0L
+        resolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
+                if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
+            }
+        }
+
+        val kind = forcedKind ?: when {
+            mime.startsWith("image/") -> AttachmentKind.IMAGE
+            mime.startsWith("video/") -> AttachmentKind.VIDEO
+            else -> AttachmentKind.FILE
+        }
+
+        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("Не удалось прочитать файл")
+
+        if (kind == AttachmentKind.IMAGE || kind == AttachmentKind.VIDEO) {
+            if (bytes.size > 12 * 1024 * 1024) {
+                error("Медиафайл больше 12 МБ — сожмите его перед отправкой по API.")
+            }
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            ChatAttachment(
+                name = name,
+                mimeType = mime,
+                kind = kind,
+                base64Data = b64,
+                sizeBytes = bytes.size.toLong()
+            )
+        } else {
+            val text = bytes.toString(Charsets.UTF_8).take(40_000)
+            ChatAttachment(
+                name = name,
+                mimeType = mime,
+                kind = AttachmentKind.FILE,
+                textContent = text,
+                sizeBytes = bytes.size.toLong()
+            )
+        }
     }
 
     fun listFiles(
@@ -197,11 +267,9 @@ class SafFileManager(private val context: Context) {
         val oldLines = if (oldText.isEmpty()) emptyList() else oldText.lines()
         val newLines = if (newText.isEmpty()) emptyList() else newText.lines()
 
-        // LCS-based diff for accurate +added / -removed line counts
         val m = oldLines.size
         val n = newLines.size
         if (m * n > 250_000) {
-            // Fast fallback for huge files
             val removed = oldLines.size
             val added = newLines.size
             val preview = newLines.take(maxLines).joinToString("\n") { "+ $it" }

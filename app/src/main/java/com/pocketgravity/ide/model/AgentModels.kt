@@ -1,5 +1,6 @@
 package com.pocketgravity.ide.model
 
+import android.net.Uri
 import java.util.UUID
 
 enum class MessageRole {
@@ -13,6 +14,22 @@ enum class MessageRole {
     ERROR
 }
 
+enum class AttachmentKind {
+    FILE,
+    IMAGE,
+    VIDEO
+}
+
+data class ChatAttachment(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val mimeType: String,
+    val kind: AttachmentKind,
+    val textContent: String? = null,
+    val base64Data: String? = null,
+    val sizeBytes: Long = 0L
+)
+
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: MessageRole,
@@ -25,7 +42,21 @@ data class ChatMessage(
     val removedLines: Int = 0,
     val isResolved: Boolean = false,
     val isApproved: Boolean = false,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val attachmentNames: List<String> = emptyList()
+)
+
+data class ChatSession(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "Новый чат",
+    val updatedAt: Long = System.currentTimeMillis(),
+    val messages: List<ChatMessage> = emptyList()
+)
+
+data class ExtraFolder(
+    val alias: String,
+    val name: String,
+    val uri: Uri
 )
 
 data class FileItem(
@@ -35,9 +66,21 @@ data class FileItem(
     val sizeBytes: Long
 )
 
-data class GeminiModelOption(
+enum class LlmProvider(val displayName: String) {
+    GEMINI("Google AI (Gemini)"),
+    OPENAI("OpenAI"),
+    ANTHROPIC("Anthropic (Claude)"),
+    GROQ("Groq"),
+    OPENROUTER("OpenRouter"),
+    DEEPSEEK("DeepSeek"),
+    XAI("xAI (Grok)"),
+    CUSTOM("Custom OpenAI-API")
+}
+
+data class ModelOption(
     val id: String,
     val displayName: String,
+    val provider: LlmProvider,
     val isPaidOnly: Boolean,
     val description: String
 )
@@ -50,6 +93,8 @@ enum class ApiKeyTier {
 
 data class AppSettings(
     val apiKey: String = "",
+    val provider: LlmProvider = LlmProvider.GEMINI,
+    val customBaseUrl: String = "",
     val modelName: String = "gemini-4-hydrogen",
     val autoApproveWrites: Boolean = true,
     val showThoughts: Boolean = true,

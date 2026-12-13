@@ -1,6 +1,9 @@
 package com.pocketgravity.ide.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -20,7 +23,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -34,100 +42,278 @@ import com.pocketgravity.ide.model.AppSettings
 import com.pocketgravity.ide.model.ChatMessage
 import com.pocketgravity.ide.model.FileItem
 import com.pocketgravity.ide.model.MessageRole
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
     viewModel: MainViewModel,
-    onPickFolder: () -> Unit
+    onPickFolder: () -> Unit,
+    onPickExtraFolder: () -> Unit,
+    onAttachFile: () -> Unit,
+    onAttachImage: () -> Unit,
+    onAttachVideo: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    var showSplash by remember { mutableStateOf(true) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("PocketGravity IDE", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "${state.folderName} • JDK ${state.settings.targetJdkVersion}",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clickable { onPickFolder() }
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onPickFolder) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = "Выбрать папку")
-                    }
-                    IconButton(onClick = { viewModel.clearChat() }) {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = "Очистить чат")
+    LaunchedEffect(Unit) {
+        delay(1300)
+        showSplash = false
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = true,
+            drawerContent = {
+                ModalDrawerSheet(
+                    modifier = Modifier.width(300.dp),
+                    drawerContainerColor = Color(0xFF11161E)
+                ) {
+                    Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("История чатов", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            IconButton(onClick = {
+                                viewModel.startNewChat()
+                                scope.launch { drawerState.close() }
+                            }) {
+                                Icon(Icons.Default.AddComment, contentDescription = "Новый чат", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Button(
+                            onClick = {
+                                viewModel.startNewChat()
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("+ Новый чат")
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider()
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            contentPadding = PaddingValues(vertical = 8.dp)
+                        ) {
+                            items(state.sessions, key = { it.id }) { session ->
+                                val isActive = session.id == state.activeSessionId
+                                Surface(
+                                    color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            viewModel.selectSession(session.id)
+                                            scope.launch { drawerState.close() }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ChatBubbleOutline,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = session.title,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = { viewModel.deleteSession(session.id) },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(Icons.Default.Close, contentDescription = "Удалить", modifier = Modifier.size(14.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.SmartToy, contentDescription = null) },
-                    label = { Text("Агент") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                    label = { Text("Файлы") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Code, contentDescription = null) },
-                    label = { Text("JDK") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("Настройки") }
-                )
+            }
+        ) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        navigationIcon = {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Default.Menu, contentDescription = "История чатов")
+                            }
+                        },
+                        title = {
+                            Column {
+                                Text("PocketGravity IDE", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "${state.folderName} • JDK ${state.settings.targetJdkVersion}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { onPickFolder() }
+                                )
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = onPickFolder) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = "Выбрать папку")
+                            }
+                            IconButton(onClick = { viewModel.startNewChat() }) {
+                                Icon(Icons.Default.Add, contentDescription = "Новый чат")
+                            }
+                        }
+                    )
+                },
+                bottomBar = {
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = selectedTab == 0,
+                            onClick = { selectedTab = 0 },
+                            icon = { Icon(Icons.Default.SmartToy, contentDescription = null) },
+                            label = { Text("Агент") }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                            label = { Text("Файлы") }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 2,
+                            onClick = { selectedTab = 2 },
+                            icon = { Icon(Icons.Default.Code, contentDescription = null) },
+                            label = { Text("JDK") }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 3,
+                            onClick = { selectedTab = 3 },
+                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                            label = { Text("Настройки") }
+                        )
+                    }
+                }
+            ) { padding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                ) {
+                    when (selectedTab) {
+                        0 -> AgentChatTab(
+                            state = state,
+                            onSend = { viewModel.sendPrompt(it) },
+                            onApprove = { viewModel.approveChange(it) },
+                            onRemoveAttachment = { viewModel.removeAttachment(it) },
+                            onAttachFile = onAttachFile,
+                            onAttachImage = onAttachImage,
+                            onAttachVideo = onAttachVideo,
+                            onAddExtraFolder = onPickExtraFolder
+                        )
+                        1 -> FilesTab(
+                            state = state,
+                            onRefresh = { viewModel.refreshFiles() },
+                            onOpenFile = { viewModel.openFilePreview(it) },
+                            onClosePreview = { viewModel.closeFilePreview() },
+                            onAddExtraFolder = onPickExtraFolder
+                        )
+                        2 -> JdkTab(state = state, viewModel = viewModel)
+                        3 -> SettingsTab(
+                            state = state,
+                            onCheckKey = { key, url -> viewModel.checkApiKeyAndLoadModels(key, url) },
+                            onSave = { viewModel.updateSettings(it) }
+                        )
+                    }
+                }
             }
         }
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+
+        AnimatedVisibility(
+            visible = showSplash,
+            exit = fadeOut(animationSpec = tween(450))
         ) {
-            when (selectedTab) {
-                0 -> AgentChatTab(
-                    state = state,
-                    onSend = { viewModel.sendPrompt(it) },
-                    onApprove = { viewModel.approveChange(it) }
+            AntigravitySplashOverlay()
+        }
+    }
+}
+
+@Composable
+private fun AntigravitySplashOverlay() {
+    val scale = remember { Animatable(0.6f) }
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        scale.animateTo(1.0f, animationSpec = spring(dampingRatio = 0.65f, stiffness = 260f))
+    }
+    LaunchedEffect(Unit) {
+        alpha.animateTo(1f, animationSpec = tween(500))
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF162447), Color(0xFF0D1117))
                 )
-                1 -> FilesTab(
-                    files = state.files,
-                    selectedPath = state.selectedFilePath,
-                    selectedContent = state.selectedFileContent,
-                    onRefresh = { viewModel.refreshFiles() },
-                    onOpenFile = { viewModel.openFilePreview(it) },
-                    onClosePreview = { viewModel.closeFilePreview() }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.scale(scale.value).alpha(alpha.value)
+        ) {
+            Canvas(modifier = Modifier.size(110.dp)) {
+                val w = size.width
+                val h = size.height
+                drawCircle(
+                    color = Color(0xFF4F9CFF).copy(alpha = 0.28f),
+                    radius = w * 0.48f,
+                    style = Stroke(width = 4f)
                 )
-                2 -> JdkTab(
-                    state = state,
-                    viewModel = viewModel
-                )
-                3 -> SettingsTab(
-                    state = state,
-                    onCheckKey = { viewModel.checkApiKeyAndLoadModels(it) },
-                    onSave = { viewModel.updateSettings(it) }
+                val triangle = Path().apply {
+                    moveTo(w * 0.5f, h * 0.16f)
+                    lineTo(w * 0.80f, h * 0.78f)
+                    lineTo(w * 0.63f, h * 0.78f)
+                    lineTo(w * 0.50f, h * 0.48f)
+                    lineTo(w * 0.37f, h * 0.78f)
+                    lineTo(w * 0.20f, h * 0.78f)
+                    close()
+                }
+                drawPath(triangle, color = Color(0xFF4F9CFF))
+                drawCircle(
+                    color = NeonGreen,
+                    radius = 7f,
+                    center = Offset(w * 0.5f, h * 0.72f)
                 )
             }
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "PocketGravity",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFE6EDF3)
+            )
+            Text(
+                text = "Autonomous Mobile AI IDE",
+                fontSize = 12.sp,
+                color = Color(0xFF4F9CFF)
+            )
         }
     }
 }
@@ -179,9 +365,15 @@ private fun ThinkingDotsBubble(statusText: String) {
 private fun AgentChatTab(
     state: MainUiState,
     onSend: (String) -> Unit,
-    onApprove: (Boolean) -> Unit
+    onApprove: (Boolean) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onAttachFile: () -> Unit,
+    onAttachImage: () -> Unit,
+    onAttachVideo: () -> Unit,
+    onAddExtraFolder: () -> Unit
 ) {
     var inputText by remember { mutableStateOf("") }
+    var plusMenuExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(state.messages.size, state.isRunning) {
@@ -200,7 +392,7 @@ private fun AgentChatTab(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Выберите папку проекта, укажите Gemini API Key в Настройках и поставьте задачу.\n\nСовет: начните сообщение с /agent, чтобы запустить Арену из 2–15 конкурирующих агентов.",
+                    text = "Свайпните слева направо для истории чатов.\nНажмите «+» слева от поля ввода, чтобы прикрепить файл, фото, видео или ещё одну папку.\nКоманда /agent запускает Арену из 2–15 агентов.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 14.sp
                 )
@@ -226,6 +418,33 @@ private fun AgentChatTab(
             }
         }
 
+        if (state.attachments.isNotEmpty() || state.extraFolders.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                state.extraFolders.forEach { folder ->
+                    AssistChip(
+                        onClick = {},
+                        label = { Text("@${folder.alias}: ${folder.name}", fontSize = 11.sp) },
+                        leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                    )
+                }
+                state.attachments.forEach { att ->
+                    InputChip(
+                        selected = true,
+                        onClick = { onRemoveAttachment(att.id) },
+                        label = { Text(att.name, fontSize = 11.sp, maxLines = 1) },
+                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Убрать", modifier = Modifier.size(14.dp)) }
+                    )
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -233,6 +452,37 @@ private fun AgentChatTab(
                 .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Box {
+                IconButton(onClick = { plusMenuExpanded = true }) {
+                    Icon(Icons.Default.AddCircleOutline, contentDescription = "Прикрепить", tint = MaterialTheme.colorScheme.primary)
+                }
+                DropdownMenu(
+                    expanded = plusMenuExpanded,
+                    onDismissRequest = { plusMenuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Прикрепить файл") },
+                        leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
+                        onClick = { plusMenuExpanded = false; onAttachFile() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Прикрепить фото") },
+                        leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                        onClick = { plusMenuExpanded = false; onAttachImage() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Прикрепить видео") },
+                        leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null) },
+                        onClick = { plusMenuExpanded = false; onAttachVideo() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Добавить ещё папку") },
+                        leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                        onClick = { plusMenuExpanded = false; onAddExtraFolder() }
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
@@ -240,7 +490,7 @@ private fun AgentChatTab(
                 modifier = Modifier.weight(1f),
                 maxLines = 4
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             IconButton(
                 onClick = {
                     if (inputText.isNotBlank()) {
@@ -269,11 +519,17 @@ private fun ChatBubble(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.widthIn(max = 300.dp)
                 ) {
-                    Text(
-                        text = msg.text,
-                        modifier = Modifier.padding(12.dp),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        if (msg.attachmentNames.isNotEmpty()) {
+                            Text(
+                                text = "Вложения: ${msg.attachmentNames.joinToString(", ")}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
+                        Text(text = msg.text, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
                 }
             }
         }
@@ -342,22 +598,10 @@ private fun ChatBubble(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (msg.addedLines > 0) {
-                            Text(
-                                text = "+${msg.addedLines}",
-                                color = NeonGreen,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
+                            Text("+${msg.addedLines}", color = NeonGreen, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                         if (msg.removedLines > 0) {
-                            Text(
-                                text = "-${msg.removedLines}",
-                                color = NeonRed,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
+                            Text("-${msg.removedLines}", color = NeonRed, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                 }
@@ -422,12 +666,8 @@ private fun ChatBubble(
                     ) {
                         Text(msg.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (msg.addedLines > 0) {
-                                Text("+${msg.addedLines}", color = NeonGreen, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                            }
-                            if (msg.removedLines > 0) {
-                                Text("-${msg.removedLines}", color = NeonRed, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                            }
+                            if (msg.addedLines > 0) Text("+${msg.addedLines}", color = NeonGreen, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                            if (msg.removedLines > 0) Text("-${msg.removedLines}", color = NeonRed, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
@@ -477,24 +717,23 @@ private fun ChatBubble(
 
 @Composable
 private fun FilesTab(
-    files: List<FileItem>,
-    selectedPath: String?,
-    selectedContent: String?,
+    state: MainUiState,
     onRefresh: () -> Unit,
     onOpenFile: (FileItem) -> Unit,
-    onClosePreview: () -> Unit
+    onClosePreview: () -> Unit,
+    onAddExtraFolder: () -> Unit
 ) {
-    if (selectedPath != null && selectedContent != null) {
+    if (state.selectedFilePath != null && state.selectedFileContent != null) {
         Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClosePreview) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
                 }
-                Text(selectedPath, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(state.selectedFilePath, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
             HorizontalDivider()
             Text(
-                text = selectedContent,
+                text = state.selectedFileContent,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
                 modifier = Modifier
@@ -513,10 +752,21 @@ private fun FilesTab(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Дерево рабочей папки", fontWeight = FontWeight.SemiBold)
-            TextButton(onClick = onRefresh) { Text("Обновить") }
+            Row {
+                TextButton(onClick = onAddExtraFolder) { Text("+ Папка") }
+                TextButton(onClick = onRefresh) { Text("Обновить") }
+            }
+        }
+        if (state.extraFolders.isNotEmpty()) {
+            Text(
+                text = "Доп. папки: " + state.extraFolders.joinToString(", ") { "@${it.alias} (${it.name})" },
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
         }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(files, key = { it.relativePath }) { item ->
+            items(state.files, key = { it.relativePath }) { item ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -619,10 +869,11 @@ private fun JdkTab(
 @Composable
 private fun SettingsTab(
     state: MainUiState,
-    onCheckKey: (String) -> Unit,
+    onCheckKey: (String, String) -> Unit,
     onSave: (AppSettings) -> Unit
 ) {
     var apiKey by remember(state.settings) { mutableStateOf(state.settings.apiKey) }
+    var customUrl by remember(state.settings) { mutableStateOf(state.settings.customBaseUrl) }
     var selectedModel by remember(state.settings) { mutableStateOf(state.settings.modelName) }
     var autoApprove by remember(state.settings) { mutableStateOf(state.settings.autoApproveWrites) }
     var showThoughts by remember(state.settings) { mutableStateOf(state.settings.showThoughts) }
@@ -642,18 +893,26 @@ private fun SettingsTab(
         OutlinedTextField(
             value = apiKey,
             onValueChange = { apiKey = it; savedBanner = false },
-            label = { Text("Gemini API Key") },
+            label = { Text("API Key (Gemini / OpenAI / Claude / Groq / OpenRouter)") },
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
 
+        OutlinedTextField(
+            value = customUrl,
+            onValueChange = { customUrl = it; savedBanner = false },
+            label = { Text("Custom Base URL (необязательно, например Ollama)") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+
         OutlinedButton(
-            onClick = { onCheckKey(apiKey) },
-            enabled = !state.isCheckingKey && apiKey.isNotBlank(),
+            onClick = { onCheckKey(apiKey, customUrl) },
+            enabled = !state.isCheckingKey && (apiKey.isNotBlank() || customUrl.isNotBlank()),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (state.isCheckingKey) "Проверка ключа..." else "Проверить ключ и обновить модели")
+            Text(if (state.isCheckingKey) "Определение сервиса..." else "Определить сервис и загрузить модели")
         }
 
         val tierColor = when (state.keyTier) {
@@ -671,7 +930,7 @@ private fun SettingsTab(
                 value = selectedModel,
                 onValueChange = {},
                 readOnly = true,
-                label = { Text("Модель Google AI") },
+                label = { Text("Модель (${state.settings.provider.displayName})") },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = dropdownExpanded) },
                 modifier = Modifier
                     .menuAnchor()
@@ -717,11 +976,7 @@ private fun SettingsTab(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Полный автономный режим (Full)", fontWeight = FontWeight.Medium)
-                Text(
-                    "Автоматически менять файлы без паузы на подтверждение",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text("Автоматически менять файлы без паузы", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(checked = autoApprove, onCheckedChange = { autoApprove = it; savedBanner = false })
         }
@@ -733,11 +988,7 @@ private fun SettingsTab(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Показывать мысли нейросети", fontWeight = FontWeight.Medium)
-                Text(
-                    "Сворачиваемый блок рассуждений модели в чате",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text("Сворачиваемый блок рассуждений", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(checked = showThoughts, onCheckedChange = { showThoughts = it; savedBanner = false })
         }
@@ -745,13 +996,13 @@ private fun SettingsTab(
         Button(
             onClick = {
                 onSave(
-                    AppSettings(
+                    state.settings.copy(
                         apiKey = apiKey.trim(),
+                        customBaseUrl = customUrl.trim(),
                         modelName = selectedModel.trim().ifEmpty { "gemini-4-hydrogen" },
                         autoApproveWrites = autoApprove,
                         showThoughts = showThoughts,
-                        maxSteps = maxSteps.toIntOrNull()?.coerceIn(1, 50) ?: 15,
-                        targetJdkVersion = state.settings.targetJdkVersion
+                        maxSteps = maxSteps.toIntOrNull()?.coerceIn(1, 50) ?: 15
                     )
                 )
                 savedBanner = true

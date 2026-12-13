@@ -6,16 +6,22 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketgravity.ide.agent.AgentOrchestrator
-import com.pocketgravity.ide.api.GeminiAgentClient
+import com.pocketgravity.ide.api.UniversalLlmClient
 import com.pocketgravity.ide.files.SafFileManager
 import com.pocketgravity.ide.jdk.JdkManager
 import com.pocketgravity.ide.model.ApiKeyTier
 import com.pocketgravity.ide.model.AppSettings
+import com.pocketgravity.ide.model.AttachmentKind
+import com.pocketgravity.ide.model.ChatAttachment
 import com.pocketgravity.ide.model.ChatMessage
+import com.pocketgravity.ide.model.ChatSession
+import com.pocketgravity.ide.model.ExtraFolder
 import com.pocketgravity.ide.model.FileItem
-import com.pocketgravity.ide.model.GeminiModelOption
+import com.pocketgravity.ide.model.LlmProvider
 import com.pocketgravity.ide.model.MessageRole
+import com.pocketgravity.ide.model.ModelOption
 import com.pocketgravity.ide.model.PendingApproval
+import com.pocketgravity.ide.storage.ChatHistoryStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,16 +30,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class MainUiState(
+    val sessions: List<ChatSession> = emptyList(),
+    val activeSessionId: String = "",
     val messages: List<ChatMessage> = emptyList(),
+    val attachments: List<ChatAttachment> = emptyList(),
     val folderUri: Uri? = null,
     val folderName: String = "Папка не выбрана",
+    val extraFolders: List<ExtraFolder> = emptyList(),
     val files: List<FileItem> = emptyList(),
     val selectedFilePath: String? = null,
     val selectedFileContent: String? = null,
     val settings: AppSettings = AppSettings(),
-    val availableModels: List<GeminiModelOption> = emptyList(),
+    val availableModels: List<ModelOption> = emptyList(),
     val keyTier: ApiKeyTier = ApiKeyTier.UNKNOWN,
-    val tierStatusMessage: String = "Введите API Key и нажмите «Проверить ключ»",
+    val tierStatusMessage: String = "Вставьте API Key любого сервиса и нажмите «Проверить»",
     val isCheckingKey: Boolean = false,
     val isRunning: Boolean = false,
     val thinkingStatusText: String = "",
@@ -43,55 +53,102 @@ data class MainUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val prefs = application.getSharedPreferences("pocket_gravity_prefs", Context.MODE_PRIVATE)
+    private val prefs = application.getSharedPreferences("pocket_gravity_prefs_v3", Context.MODE_PRIVATE)
     private val fileManager = SafFileManager(application)
-    private val geminiClient = GeminiAgentClient()
+    private val llmClient = UniversalLlmClient()
+    private val historyStore = ChatHistoryStore(application)
     val jdkManager = JdkManager(fileManager)
-    private val orchestrator = AgentOrchestrator(fileManager, geminiClient)
+    private val orchestrator = AgentOrchestrator(fileManager, llmClient)
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
         val savedUri = prefs.getString("folder_uri", null)?.let { Uri.parse(it) }
+        val savedProvider = runCatching {
+            LlmProvider.valueOf(prefs.getString("provider", LlmProvider.GEMINI.name)!!)
+        }.getOrDefault(LlmProvider.GEMINI)
+
         val settings = AppSettings(
             apiKey = prefs.getString("api_key", "").orEmpty(),
+            provider = savedProvider,
+            customBaseUrl = prefs.getString("custom_base_url", "").orEmpty(),
             modelName = prefs.getString("model_name", "gemini-4-hydrogen") ?: "gemini-4-hydrogen",
             autoApproveWrites = prefs.getBoolean("auto_approve", true),
             showThoughts = prefs.getBoolean("show_thoughts", true),
             maxSteps = prefs.getInt("max_steps", 15),
             targetJdkVersion = prefs.getInt("target_jdk", 17)
         )
-        val freeDefault = geminiClient.curatedCatalog.filter { !it.isPaidOnly }
+
+        val loadedSessions = historyStore.loadSessions()
+        val initialSession = loadedSessions.firstOrNull() ?: ChatSession()
+        val sessionsList = if (loadedSessions.isEmpty()) listOf(initialSession) else loadedSessions
+
         _uiState.update {
             it.copy(
+                sessions = sessionsList,
+                activeSessionId = initialSession.id,
+                messages = initialSession.messages,
                 settings = settings,
                 folderUri = savedUri,
-                availableModels = freeDefault
+                availableModels = llmClient.geminiCurated.filter { m -> !m.isPaidOnly }
             )
         }
         if (savedUri != null) refreshFiles(savedUri)
-        if (settings.apiKey.isNotBlank()) checkApiKeyAndLoadModels(settings.apiKey)
+        if (settings.apiKey.isNotBlank()) checkApiKeyAndLoadModels(settings.apiKey, settings.customBaseUrl)
     }
 
-    fun checkApiKeyAndLoadModels(apiKey: String) {
+    fun startNewChat() {
+        val newSession = ChatSession(title = "Новый чат")
+        val updated = listOf(newSession) + _uiState.value.sessions
+        _uiState.update {
+            it.copy(
+                sessions = updated,
+                activeSessionId = newSession.id,
+                messages = emptyList(),
+                attachments = emptyList()
+            )
+        }
+        historyStore.saveSessions(updated)
+    }
+
+    fun selectSession(sessionId: String) {
+        val target = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        _uiState.update {
+            it.copy(activeSessionId = target.id, messages = target.messages, attachments = emptyList())
+        }
+    }
+
+    fun deleteSession(sessionId: String) {
+        val remaining = _uiState.value.sessions.filterNot { it.id == sessionId }
+        val nextList = if (remaining.isEmpty()) listOf(ChatSession()) else remaining
+        val nextActive = if (_uiState.value.activeSessionId == sessionId) nextList.first() else nextList.firstOrNull { it.id == _uiState.value.activeSessionId } ?: nextList.first()
+        _uiState.update {
+            it.copy(sessions = nextList, activeSessionId = nextActive.id, messages = nextActive.messages)
+        }
+        historyStore.saveSessions(nextList)
+    }
+
+    fun checkApiKeyAndLoadModels(apiKey: String, customBaseUrl: String = _uiState.value.settings.customBaseUrl) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isCheckingKey = true, tierStatusMessage = "Проверка ключа и загрузка моделей...") }
-            geminiClient.detectTierAndModels(apiKey).fold(
+            _uiState.update { it.copy(isCheckingKey = true, tierStatusMessage = "Определение сервиса и загрузка моделей...") }
+            llmClient.detectProviderAndModels(apiKey, customBaseUrl).fold(
                 onSuccess = { res ->
                     val currentModel = _uiState.value.settings.modelName
-                    val selected = if (res.availableModels.any { it.id == currentModel }) {
-                        currentModel
-                    } else {
-                        res.availableModels.firstOrNull()?.id ?: "gemini-4-hydrogen"
-                    }
-                    _uiState.update { state ->
-                        state.copy(
+                    val selected = if (res.models.any { it.id == currentModel }) currentModel else res.models.firstOrNull()?.id ?: currentModel
+                    val newSettings = _uiState.value.settings.copy(
+                        apiKey = apiKey.trim(),
+                        provider = res.provider,
+                        customBaseUrl = customBaseUrl.trim(),
+                        modelName = selected
+                    )
+                    updateSettings(newSettings)
+                    _uiState.update {
+                        it.copy(
                             keyTier = res.tier,
-                            availableModels = res.availableModels,
+                            availableModels = res.models,
                             tierStatusMessage = res.statusMessage,
-                            isCheckingKey = false,
-                            settings = state.settings.copy(modelName = selected)
+                            isCheckingKey = false
                         )
                     }
                 },
@@ -99,7 +156,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             keyTier = ApiKeyTier.UNKNOWN,
-                            tierStatusMessage = err.message ?: "Ошибка проверки ключа",
+                            tierStatusMessage = err.message ?: "Не удалось определить API",
                             isCheckingKey = false
                         )
                     }
@@ -112,6 +169,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putString("folder_uri", uri.toString()).apply()
         _uiState.update { it.copy(folderUri = uri) }
         refreshFiles(uri)
+    }
+
+    fun addExtraFolder(uri: Uri) {
+        val name = fileManager.getRootName(uri)
+        val idx = _uiState.value.extraFolders.size + 2
+        val folder = ExtraFolder(alias = "folder$idx", name = name, uri = uri)
+        _uiState.update { it.copy(extraFolders = it.extraFolders + folder) }
+    }
+
+    fun attachUri(uri: Uri, kind: AttachmentKind?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            fileManager.readAttachmentFromUri(uri, kind).fold(
+                onSuccess = { att -> _uiState.update { it.copy(attachments = it.attachments + att) } },
+                onFailure = { err -> appendMessage(ChatMessage(role = MessageRole.ERROR, text = err.message ?: "Ошибка вложения")) }
+            )
+        }
+    }
+
+    fun removeAttachment(id: String) {
+        _uiState.update { it.copy(attachments = it.attachments.filterNot { att -> att.id == id }) }
     }
 
     fun refreshFiles(uri: Uri? = _uiState.value.folderUri) {
@@ -140,6 +217,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSettings(newSettings: AppSettings) {
         prefs.edit()
             .putString("api_key", newSettings.apiKey)
+            .putString("provider", newSettings.provider.name)
+            .putString("custom_base_url", newSettings.customBaseUrl)
             .putString("model_name", newSettings.modelName)
             .putBoolean("auto_approve", newSettings.autoApproveWrites)
             .putBoolean("show_thoughts", newSettings.showThoughts)
@@ -150,13 +229,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTargetJdk(version: Int) {
-        val updated = _uiState.value.settings.copy(targetJdkVersion = version.coerceIn(8, 25))
-        updateSettings(updated)
+        updateSettings(_uiState.value.settings.copy(targetJdkVersion = version.coerceIn(8, 25)))
     }
 
     fun downloadJdkToWorkspace(version: Int) {
-        val uri = _uiState.value.folderUri
-        if (uri == null) {
+        val uri = _uiState.value.folderUri ?: run {
             _uiState.update { it.copy(jdkStatusText = "Сначала выберите рабочую папку сверху.") }
             return
         }
@@ -164,13 +241,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             jdkManager.downloadJdkArchiveToFolder(uri, version) { status ->
                 _uiState.update { it.copy(jdkStatusText = status) }
             }.fold(
-                onSuccess = { msg ->
-                    refreshFiles(uri)
-                    _uiState.update { it.copy(jdkStatusText = msg) }
-                },
-                onFailure = { err ->
-                    _uiState.update { it.copy(jdkStatusText = "Ошибка: ${err.message}") }
-                }
+                onSuccess = { msg -> refreshFiles(uri); _uiState.update { it.copy(jdkStatusText = msg) } },
+                onFailure = { err -> _uiState.update { it.copy(jdkStatusText = "Ошибка: ${err.message}") } }
             )
         }
     }
@@ -184,29 +256,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        appendMessage(ChatMessage(role = MessageRole.USER, text = trimmed))
-        _uiState.update { it.copy(isRunning = true, thinkingStatusText = "Думает...") }
+        val currentAttachments = _uiState.value.attachments
+        val priorMessages = _uiState.value.messages
+        val recentMemory = historyStore.buildRecentTwoChatsMemory(_uiState.value.sessions, _uiState.value.activeSessionId)
+
+        appendMessage(
+            ChatMessage(
+                role = MessageRole.USER,
+                text = trimmed,
+                attachmentNames = currentAttachments.map { it.name }
+            )
+        )
+        _uiState.update { it.copy(isRunning = true, thinkingStatusText = "Думает...", attachments = emptyList()) }
 
         viewModelScope.launch {
             orchestrator.runTask(
                 userPrompt = trimmed,
+                attachments = currentAttachments,
+                priorMessages = priorMessages,
+                recentChatsMemory = recentMemory,
                 folderUri = uri,
+                extraFolders = _uiState.value.extraFolders,
                 settings = _uiState.value.settings,
-                onStatusText = { status ->
-                    _uiState.update { it.copy(thinkingStatusText = status) }
-                },
+                onStatusText = { status -> _uiState.update { it.copy(thinkingStatusText = status) } },
                 onMessage = { msg -> appendMessage(msg) },
                 onUpdateMessage = { id, transform ->
                     _uiState.update { state ->
-                        state.copy(messages = state.messages.map { if (it.id == id) transform(it) else it })
+                        val updatedMsgs = state.messages.map { if (it.id == id) transform(it) else it }
+                        state.copy(messages = updatedMsgs)
                     }
+                    persistActiveSession()
                 },
-                onPendingApproval = { pending ->
-                    _uiState.update { it.copy(pendingApproval = pending) }
-                },
+                onPendingApproval = { pending -> _uiState.update { it.copy(pendingApproval = pending) } },
                 onFilesChanged = { refreshFiles(uri) }
             )
             _uiState.update { it.copy(isRunning = false, thinkingStatusText = "") }
+            persistActiveSession()
         }
     }
 
@@ -214,11 +299,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         orchestrator.resolvePendingApproval(approved)
     }
 
-    fun clearChat() {
-        _uiState.update { it.copy(messages = emptyList()) }
-    }
-
     private fun appendMessage(msg: ChatMessage) {
         _uiState.update { it.copy(messages = it.messages + msg) }
+        persistActiveSession()
+    }
+
+    private fun persistActiveSession() {
+        val state = _uiState.value
+        val activeId = state.activeSessionId
+        val firstUser = state.messages.firstOrNull { it.role == MessageRole.USER }?.text
+        val newTitle = firstUser?.take(34)?.ifBlank { "Новый чат" } ?: "Новый чат"
+
+        val updatedSessions = state.sessions.map { s ->
+            if (s.id == activeId) {
+                s.copy(title = newTitle, updatedAt = System.currentTimeMillis(), messages = state.messages)
+            } else s
+        }.sortedByDescending { it.updatedAt }
+
+        _uiState.update { it.copy(sessions = updatedSessions) }
+        historyStore.saveSessions(updatedSessions)
     }
 }
