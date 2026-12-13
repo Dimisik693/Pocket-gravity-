@@ -288,7 +288,7 @@ class UniversalLlmClient {
     }
 
     private fun parseRetrySeconds(errorText: String): Int {
-        val regex = Regex("(?:retry in|retry after|retryDelay["']?\s*:\s*["']?)\s*(\d+(?:\.\d+)?)", RegexOption.IGNORE_CASE)
+        val regex = Regex("(?:retry in|retry after|retryDelay)[^0-9]*([0-9]+(?:[.][0-9]+)?)", RegexOption.IGNORE_CASE)
         val match = regex.find(errorText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
         val seconds = match?.let { kotlin.math.ceil(it).toInt() + 1 } ?: 20
         return seconds.coerceIn(3, 90)
