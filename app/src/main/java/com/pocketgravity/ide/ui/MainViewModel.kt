@@ -56,7 +56,7 @@ data class MainUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val prefs = application.getSharedPreferences("pocket_gravity_prefs_v4", Context.MODE_PRIVATE)
+    private val prefs = application.getSharedPreferences("pocket_gravity_prefs_v5", Context.MODE_PRIVATE)
     private val fileManager = SafFileManager(application)
     private val llmClient = UniversalLlmClient()
     private val historyStore = ChatHistoryStore(application)
@@ -69,14 +69,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         val savedUri = prefs.getString("folder_uri", null)?.let { Uri.parse(it) }
         val savedProvider = runCatching {
-            LlmProvider.valueOf(prefs.getString("provider", LlmProvider.NVIDIA.name)!!)
+            LlmProvider.valueOf(prefs.getString("provider", LlmProvider.OPENCODE_FREE.name)!!)
         }.getOrDefault(LlmProvider.GEMINI)
 
         val settings = AppSettings(
-            apiKey = prefs.getString("api_key", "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").orEmpty(),
+            apiKey = prefs.getString("api_key", "").orEmpty(),
             provider = savedProvider,
             customBaseUrl = prefs.getString("custom_base_url", "").orEmpty(),
-            modelName = prefs.getString("model_name", "meta/llama-3.3-70b-instruct") ?: "meta/llama-3.3-70b-instruct",
+            modelName = prefs.getString("model_name", "big-pickle") ?: "big-pickle",
             autoApproveWrites = prefs.getBoolean("auto_approve", true),
             showThoughts = prefs.getBoolean("show_thoughts", true),
             maxSteps = prefs.getInt("max_steps", 15),
@@ -98,7 +98,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (savedUri != null) refreshFiles(savedUri)
-        if (settings.apiKey.isNotBlank()) checkApiKeyAndLoadModels(settings.apiKey, settings.customBaseUrl)
+        checkApiKeyAndLoadModels(settings.apiKey, settings.customBaseUrl)
     }
 
     fun startNewChat() {

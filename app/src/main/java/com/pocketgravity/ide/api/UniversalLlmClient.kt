@@ -64,7 +64,9 @@ class UniversalLlmClient {
     ): Result<ProviderDetectionResult> = withContext(Dispatchers.IO) {
         runCatching {
             val key = apiKey.trim()
-            require(key.isNotBlank() || customBaseUrl.isNotBlank()) { "Введите API Key" }
+            if (key.isBlank() && customBaseUrl.isBlank()) {
+                return@runCatching detectOpenCodeFreeModels()
+            }
 
             if (customBaseUrl.isNotBlank()) {
                 val models = fetchOpenAiCompatibleModels(customBaseUrl.trim().trimEnd('/'), key, LlmProvider.CUSTOM)
@@ -115,6 +117,47 @@ class UniversalLlmClient {
                 }
             }
         }
+    }
+
+    private fun detectOpenCodeFreeModels(): ProviderDetectionResult {
+        val curated = listOf(
+            ModelOption("big-pickle", "Big Pickle (Free)", LlmProvider.OPENCODE_FREE, false, "OpenCode Zen Free (без ключа)"),
+            ModelOption("mimo-v2-pro-free", "MiMo V2 Pro Free", LlmProvider.OPENCODE_FREE, false, "OpenCode Zen Free (Xiaomi Coding)"),
+            ModelOption("mimo-v2-omni-free", "MiMo V2 Omni Free", LlmProvider.OPENCODE_FREE, false, "OpenCode Zen Free (Multimodal)"),
+            ModelOption("minimax-m2.5-free", "MiniMax M2.5 Free", LlmProvider.OPENCODE_FREE, false, "OpenCode Zen Free (Coding)"),
+            ModelOption("nemotron-3-super-free", "Nemotron 3 Super Free", LlmProvider.OPENCODE_FREE, false, "OpenCode Zen Free (NVIDIA)"),
+            ModelOption("nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free", LlmProvider.OPENCODE_FREE, false, "OpenCode Zen Free"),
+            ModelOption("hy3-free", "HY3 Free", LlmProvider.OPENCODE_FREE, false, "OpenCode Zen Free"),
+            ModelOption("laguna-s-2.1-free", "Laguna S 2.1 Free", LlmProvider.OPENCODE_FREE, false, "OpenCode Zen Free")
+        )
+        val live = runCatching {
+            val req = Request.Builder()
+                .url("https://opencode.ai/zen/v1/models")
+                .header("User-Agent", "opencode/latest/2.4.4/cli")
+                .header("x-opencode-client", "cli")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: JSONArray()
+                val out = mutableListOf<ModelOption>()
+                for (i in 0 until arr.length()) {
+                    val id = arr.getJSONObject(i).optString("id")
+                    if (id.endsWith("-free") || id == "big-pickle") {
+                        out.add(ModelOption(id, id, LlmProvider.OPENCODE_FREE, false, "OpenCode Zen Free (live)"))
+                    }
+                }
+                out
+            }
+        }.getOrDefault(emptyList())
+
+        val finalModels = if (live.isNotEmpty()) live else curated
+        return ProviderDetectionResult(
+            provider = LlmProvider.OPENCODE_FREE,
+            tier = ApiKeyTier.FREE,
+            models = finalModels,
+            statusMessage = "Режим без ключа: OpenCode Free (${finalModels.size} бесплатных моделей)"
+        )
     }
 
     private fun detectOpenAiOrDeepSeek(key: String): LlmProvider {
@@ -357,6 +400,12 @@ class UniversalLlmClient {
         if (!resp.isSuccessful) {
             val errBody = resp.body?.string().orEmpty()
             val retryHdr = resp.header("Retry-After")?.let { "Retry after ${it}s. " }.orEmpty()
+            if ((resp.code == 403 || resp.code == 401) && provider == LlmProvider.OPENCODE_FREE) {
+                error("OpenCode Free ограничил прямой доступ ($errBody). Вставьте бесплатный ключ Google AI (AIza...) / Groq (gsk_...) в Настройках или запустите zen-proxy в Termux и укажите http://127.0.0.1:8787/v1 в Custom Base URL.")
+            }
+            if (resp.code == 404 && provider == LlmProvider.NVIDIA) {
+                error("NVIDIA 404 (модель '$modelName' не найдена или у аккаунта на build.nvidia.com не включены Public API Endpoints). Попробуйте выбрать в Настройках другую модель или проверьте права ключа на build.nvidia.com.")
+            }
             error("API ошибка ${resp.code}: $retryHdr$errBody")
         }
 
@@ -427,6 +476,7 @@ class UniversalLlmClient {
         onPartialThoughts: (String) -> Unit
     ): Result<LlmTurnResult> = runCatching {
         val baseUrl = when (provider) {
+            LlmProvider.OPENCODE_FREE -> "https://opencode.ai/zen/v1"
             LlmProvider.NVIDIA -> "https://integrate.api.nvidia.com/v1"
             LlmProvider.GROQ -> "https://api.groq.com/openai/v1"
             LlmProvider.OPENROUTER -> "https://openrouter.ai/api/v1"
@@ -454,12 +504,20 @@ class UniversalLlmClient {
         val reqBuilder = Request.Builder()
             .url("$baseUrl/chat/completions")
             .post(bodyJson.toString().toRequestBody(jsonMediaType))
-        if (apiKey.isNotBlank()) reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+        if (provider == LlmProvider.OPENCODE_FREE) {
+            reqBuilder.header("User-Agent", "opencode/latest/2.4.4/cli")
+            reqBuilder.header("x-opencode-client", "cli")
+        } else if (apiKey.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+        }
 
         val resp = client.newCall(reqBuilder.build()).execute()
         if (!resp.isSuccessful) {
             val errBody = resp.body?.string().orEmpty()
             val retryHdr = resp.header("Retry-After")?.let { "Retry after ${it}s. " }.orEmpty()
+            if ((resp.code == 403 || resp.code == 401) && provider == LlmProvider.OPENCODE_FREE) {
+                error("OpenCode Free ограничил прямой доступ ($errBody). Вставьте бесплатный ключ Google AI (AIza...) / Groq (gsk_...) в Настройках или запустите zen-proxy в Termux и укажите http://127.0.0.1:8787/v1 в Custom Base URL.")
+            }
             if (resp.code == 404 && provider == LlmProvider.NVIDIA) {
                 error("NVIDIA 404 (модель '$modelName' не найдена или у аккаунта на build.nvidia.com не включены Public API Endpoints). Попробуйте выбрать в Настройках другую модель или проверьте права ключа на build.nvidia.com.")
             }

@@ -67,6 +67,7 @@ data class FileItem(
 )
 
 enum class LlmProvider(val displayName: String) {
+    OPENCODE_FREE("OpenCode Free (Без ключа)"),
     NVIDIA("NVIDIA NIM"),
     GEMINI("Google AI (Gemini)"),
     OPENAI("OpenAI"),
@@ -93,10 +94,10 @@ enum class ApiKeyTier {
 }
 
 data class AppSettings(
-    val apiKey: String = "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",
-    val provider: LlmProvider = LlmProvider.NVIDIA,
+    val apiKey: String = "",
+    val provider: LlmProvider = LlmProvider.OPENCODE_FREE,
     val customBaseUrl: String = "",
-    val modelName: String = "meta/llama-3.3-70b-instruct",
+    val modelName: String = "big-pickle",
     val autoApproveWrites: Boolean = true,
     val showThoughts: Boolean = true,
     val maxSteps: Int = 15,

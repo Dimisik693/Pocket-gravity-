@@ -1082,10 +1082,10 @@ private fun SettingsTab(
 
         OutlinedButton(
             onClick = { onCheckKey(apiKey, customUrl) },
-            enabled = !state.isCheckingKey && (apiKey.isNotBlank() || customUrl.isNotBlank()),
+            enabled = !state.isCheckingKey,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (state.isCheckingKey) "Определение сервиса..." else "Определить сервис и загрузить модели")
+            Text(if (state.isCheckingKey) "Определение сервиса..." else if (apiKey.isBlank() && customUrl.isBlank()) "Использовать OpenCode Free (без ключа)" else "Определить сервис и загрузить модели")
         }
 
         val tierColor = when (state.keyTier) {
