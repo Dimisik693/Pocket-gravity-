@@ -261,7 +261,7 @@ class UniversalLlmClient {
             error("Ошибка ${provider.displayName} (${resp.code}): $body")
         }
         val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
-        val skipWords = listOf("whisper", "tts", "embed", "rerank", "dall-e", "flux", "sdxl", "stable-diffusion", "parse", "deplot", "fuyu", "kosmos", "alphafold", "boltz", "esmfold", "diffdock", "fourcastnet", "weather")
+        val skipWords = listOf("whisper", "tts", "embed", "rerank", "dall-e", "flux", "sdxl", "stable-diffusion", "parse", "deplot", "fuyu", "kosmos", "alphafold", "boltz", "esmfold", "diffdock", "fourcastnet", "weather", "audio", "realtime", "transcribe", "sora", "moderation", "babbage", "davinci", "image-gen", "imagen")
         val list = mutableListOf<ModelOption>()
         for (i in 0 until arr.length()) {
             val id = arr.getJSONObject(i).optString("id")
@@ -271,6 +271,11 @@ class UniversalLlmClient {
             }
         }
         val preferred = listOf(
+            "gpt-4.1", "gpt-4o", "gpt-4o-mini", "o4-mini",
+            "deepseek-chat", "deepseek-reasoner",
+            "llama-3.3-70b-versatile", "openai/gpt-oss-120b",
+            "openai/gpt-4o-mini", "google/gemini-2.5-flash", "anthropic/claude-sonnet-4",
+            "grok-3", "grok-3-mini",
             "meta/llama-3.3-70b-instruct",
             "qwen/qwen2.5-coder-32b-instruct",
             "nvidia/llama-3.1-nemotron-70b-instruct",
@@ -319,18 +324,18 @@ class UniversalLlmClient {
             val isHttp429 = errMsg.startsWith("API ошибка 429") || errMsg.startsWith("Anthropic ошибка 429")
             if (isHttp429) {
                 val lower = errMsg.lowercase()
-                val isHardBlock = Regex("limit[^0-9]{1,4}0").containsMatchIn(lower) ||
-                    Regex("quotavalue[^0-9]{1,5}0").containsMatchIn(lower) ||
+                val q = '"'
+                val isHardBlock = lower.contains("${q}limit${q}: 0") ||
+                    lower.contains("${q}limit${q}:0") ||
                     lower.contains("freeusagelimiterror") ||
-                    lower.contains("insufficient_quota") ||
-                    lower.contains("exceeded your current quota")
+                    lower.contains("insufficient_quota")
                 if (isHardBlock) {
                     return@withContext Result.failure(
-                        IllegalStateException("Лимит API (429): у этого ключа или модели нулевая квота (limit: 0) / исчерпан баланс. Выберите другую модель (например, gemini-2.5-flash) или другой ключ.")
+                        IllegalStateException("Лимит/баланс API (429): ${errMsg.take(320)}")
                     )
                 }
                 if (attempt < 2) {
-                    val waitSec = parseRetrySeconds(errMsg).coerceIn(3, 30)
+                    val waitSec = parseRetrySeconds(errMsg).coerceIn(3, 15)
                     for (sec in waitSec downTo 1) {
                         onStatusText("Лимит API (429): жду $sec сек...")
                         delay(1000L)
@@ -341,7 +346,7 @@ class UniversalLlmClient {
             }
             return@withContext result
         }
-        Result.failure(IllegalStateException("Лимит API (429): сервер отклонил повторный запрос. Подождите минуту или смените модель."))
+        Result.failure(IllegalStateException("Лимит API (429): сервер отклонил повторный запрос. Подождите или смените модель."))
     }
 
     private fun parseRetrySeconds(errorText: String): Int {

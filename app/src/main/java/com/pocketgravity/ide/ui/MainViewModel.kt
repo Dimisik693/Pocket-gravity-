@@ -300,17 +300,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettings(newSettings: AppSettings) {
+        val prevKey = _uiState.value.settings.apiKey
+        val key = newSettings.apiKey.trim()
+        val url = newSettings.customBaseUrl.trim()
+        val inferredProvider = when {
+            url.isNotBlank() -> LlmProvider.CUSTOM
+            key.isBlank() -> LlmProvider.OPENCODE_FREE
+            key.startsWith("nvapi-") -> LlmProvider.NVIDIA
+            key.startsWith("AIza") -> LlmProvider.GEMINI
+            key.startsWith("sk-ant-") -> LlmProvider.ANTHROPIC
+            key.startsWith("gsk_") -> LlmProvider.GROQ
+            key.startsWith("sk-or-") -> LlmProvider.OPENROUTER
+            key.startsWith("xai-") -> LlmProvider.XAI
+            key != prevKey -> LlmProvider.OPENAI
+            else -> newSettings.provider
+        }
+        val fixedSettings = newSettings.copy(apiKey = key, customBaseUrl = url, provider = inferredProvider)
         prefs.edit()
-            .putString("api_key", newSettings.apiKey)
-            .putString("provider", newSettings.provider.name)
-            .putString("custom_base_url", newSettings.customBaseUrl)
-            .putString("model_name", newSettings.modelName)
-            .putBoolean("auto_approve", newSettings.autoApproveWrites)
-            .putBoolean("show_thoughts", newSettings.showThoughts)
-            .putInt("max_steps", newSettings.maxSteps)
-            .putInt("target_jdk", newSettings.targetJdkVersion)
+            .putString("api_key", fixedSettings.apiKey)
+            .putString("provider", fixedSettings.provider.name)
+            .putString("custom_base_url", fixedSettings.customBaseUrl)
+            .putString("model_name", fixedSettings.modelName)
+            .putBoolean("auto_approve", fixedSettings.autoApproveWrites)
+            .putBoolean("show_thoughts", fixedSettings.showThoughts)
+            .putInt("max_steps", fixedSettings.maxSteps)
+            .putInt("target_jdk", fixedSettings.targetJdkVersion)
             .apply()
-        _uiState.update { it.copy(settings = newSettings) }
+        _uiState.update { it.copy(settings = fixedSettings) }
     }
 
     fun setTargetJdk(version: Int) {

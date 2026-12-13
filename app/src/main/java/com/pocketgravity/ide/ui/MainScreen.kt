@@ -1255,16 +1255,22 @@ private fun SettingsTab(
 
         Button(
             onClick = {
+                val cleanKey = apiKey.trim()
+                val cleanUrl = customUrl.trim()
+                val keyOrUrlChanged = cleanKey != state.settings.apiKey || cleanUrl != state.settings.customBaseUrl
                 onSave(
                     state.settings.copy(
-                        apiKey = apiKey.trim(),
-                        customBaseUrl = customUrl.trim(),
+                        apiKey = cleanKey,
+                        customBaseUrl = cleanUrl,
                         modelName = selectedModel.trim().ifEmpty { "gemini-4-hydrogen" },
                         autoApproveWrites = autoApprove,
                         showThoughts = showThoughts,
                         maxSteps = maxSteps.toIntOrNull()?.coerceIn(1, 50) ?: 15
                     )
                 )
+                if (keyOrUrlChanged) {
+                    onCheckKey(cleanKey, cleanUrl)
+                }
                 savedBanner = true
             },
             modifier = Modifier.fillMaxWidth()
