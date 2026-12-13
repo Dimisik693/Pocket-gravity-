@@ -34,10 +34,13 @@ class ChatHistoryStore(private val context: Context) {
                             thoughts = m.optString("thoughts").takeIf { it.isNotBlank() },
                             toolName = m.optString("toolName").takeIf { it.isNotBlank() },
                             filePath = m.optString("filePath").takeIf { it.isNotBlank() },
+                            diffPreview = m.optString("diffPreview").takeIf { it.isNotBlank() },
                             addedLines = m.optInt("addedLines", 0),
                             removedLines = m.optInt("removedLines", 0),
                             isResolved = m.optBoolean("isResolved", true),
-                            isApproved = m.optBoolean("isApproved", true)
+                            isApproved = m.optBoolean("isApproved", true),
+                            originalContent = if (m.has("originalContent") && !m.isNull("originalContent")) m.getString("originalContent") else null,
+                            isReverted = m.optBoolean("isReverted", false)
                         )
                     )
                 }
@@ -71,10 +74,13 @@ class ChatHistoryStore(private val context: Context) {
                                 put("thoughts", m.thoughts.orEmpty())
                                 put("toolName", m.toolName.orEmpty())
                                 put("filePath", m.filePath.orEmpty())
+                                put("diffPreview", m.diffPreview.orEmpty())
                                 put("addedLines", m.addedLines)
                                 put("removedLines", m.removedLines)
                                 put("isResolved", m.isResolved)
                                 put("isApproved", m.isApproved)
+                                if (m.originalContent != null) put("originalContent", m.originalContent.take(40_000))
+                                put("isReverted", m.isReverted)
                             })
                         }
                     })
@@ -176,5 +182,49 @@ class UsageTracker(context: Context) {
         val arr = JSONArray()
         list.takeLast(3000).forEach { arr.put(it) }
         prefs.edit().putString(KEY_TIMESTAMPS, arr.toString()).apply()
+    }
+}
+
+class ApiProfilesStore(context: Context) {
+    private val prefs = context.getSharedPreferences("pocket_gravity_profiles_v1", Context.MODE_PRIVATE)
+
+    fun loadProfiles(): List<com.pocketgravity.ide.model.ApiProfile> {
+        val raw = prefs.getString("profiles", "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<com.pocketgravity.ide.model.ApiProfile>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val prov = runCatching {
+                    com.pocketgravity.ide.model.LlmProvider.valueOf(obj.getString("provider"))
+                }.getOrDefault(com.pocketgravity.ide.model.LlmProvider.GEMINI)
+                list.add(
+                    com.pocketgravity.ide.model.ApiProfile(
+                        id = obj.getString("id"),
+                        name = obj.getString("name"),
+                        apiKey = obj.optString("apiKey", ""),
+                        provider = prov,
+                        customBaseUrl = obj.optString("customBaseUrl", ""),
+                        modelName = obj.optString("modelName", "gemini-2.5-flash")
+                    )
+                )
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveProfiles(profiles: List<com.pocketgravity.ide.model.ApiProfile>) {
+        val arr = JSONArray()
+        profiles.forEach { p ->
+            arr.put(JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("apiKey", p.apiKey)
+                put("provider", p.provider.name)
+                put("customBaseUrl", p.customBaseUrl)
+                put("modelName", p.modelName)
+            })
+        }
+        prefs.edit().putString("profiles", arr.toString()).apply()
     }
 }

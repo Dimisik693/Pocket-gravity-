@@ -33,7 +33,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -230,6 +237,7 @@ fun MainScreen(
                             onSend = { viewModel.sendPrompt(it) },
                             onStop = { viewModel.stopGeneration() },
                             onApprove = { viewModel.approveChange(it) },
+                            onRevertChange = { viewModel.revertFileChange(it) },
                             onRemoveAttachment = { viewModel.removeAttachment(it) },
                             onAttachFile = onAttachFile,
                             onAttachImage = onAttachImage,
@@ -243,6 +251,7 @@ fun MainScreen(
                             onClosePreview = { viewModel.closeFilePreview() },
                             onSaveFile = { path, content -> viewModel.saveEditedFile(path, content) },
                             onCreateFile = { name -> viewModel.createNewFile(name) },
+                            onImportGitHub = { url -> viewModel.importGitHubRepo(url) },
                             onLaunchWeb = { entry -> viewModel.launchWebPreview(entry) },
                             onCloseWeb = { viewModel.closeWebPreview() },
                             onConsoleLog = { log -> viewModel.appendConsoleLog(log) },
@@ -252,7 +261,11 @@ fun MainScreen(
                         3 -> SettingsTab(
                             state = state,
                             onCheckKey = { key, url -> viewModel.checkApiKeyAndLoadModels(key, url) },
-                            onSave = { viewModel.updateSettings(it) }
+                            onSave = { viewModel.updateSettings(it) },
+                            onSaveProfile = { viewModel.saveCurrentAsProfile(it) },
+                            onSelectProfile = { viewModel.selectProfile(it) },
+                            onDeleteProfile = { viewModel.deleteProfile(it) },
+                            onToggleAutoFallback = { viewModel.toggleAutoFallback429(it) }
                         )
                     }
                 }
@@ -452,6 +465,7 @@ private fun AgentChatTab(
     onSend: (String) -> Unit,
     onStop: () -> Unit,
     onApprove: (Boolean) -> Unit,
+    onRevertChange: (String) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onAttachFile: () -> Unit,
     onAttachImage: () -> Unit,
@@ -494,7 +508,7 @@ private fun AgentChatTab(
                 contentPadding = PaddingValues(vertical = 12.dp)
             ) {
                 items(state.messages, key = { it.id }) { msg ->
-                    ChatBubble(msg = msg, onApprove = onApprove)
+                    ChatBubble(msg = msg, onApprove = onApprove, onRevert = { onRevertChange(msg.id) })
                 }
                 if (state.isRunning) {
                     item {
@@ -527,6 +541,43 @@ private fun AgentChatTab(
                         label = { Text(att.name, fontSize = 11.sp, maxLines = 1) },
                         trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Убрать", modifier = Modifier.size(14.dp)) }
                     )
+                }
+            }
+        }
+
+        val atTokenMatch = remember(inputText) {
+            Regex("(?:^|\\s)@([A-Za-z0-9_./-]*)$").find(inputText)
+        }
+        val atSuggestions = remember(atTokenMatch, state.files) {
+            val q = atTokenMatch?.groupValues?.getOrNull(1)
+            if (q == null) emptyList()
+            else state.files.filter { !it.isDirectory && it.relativePath.contains(q, ignoreCase = true) }.take(6)
+        }
+
+        if (atSuggestions.isNotEmpty()) {
+            Surface(
+                color = Color(0xFF151C26),
+                tonalElevation = 4.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                    atSuggestions.forEach { file ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val match = atTokenMatch ?: return@clickable
+                                    val prefixStart = if (match.value.startsWith("@")) match.range.first else match.range.first + 1
+                                    inputText = inputText.substring(0, prefixStart) + "@${file.relativePath} "
+                                }
+                                .padding(vertical = 6.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(file.relativePath, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
         }
@@ -601,7 +652,8 @@ private fun AgentChatTab(
 @Composable
 private fun ChatBubble(
     msg: ChatMessage,
-    onApprove: (Boolean) -> Unit
+    onApprove: (Boolean) -> Unit,
+    onRevert: () -> Unit
 ) {
     when (msg.role) {
         MessageRole.USER -> {
@@ -669,10 +721,51 @@ private fun ChatBubble(
         }
 
         MessageRole.FILE_CHANGE -> {
+            var showDiffDialog by remember { mutableStateOf(false) }
+            if (showDiffDialog) {
+                AlertDialog(
+                    onDismissRequest = { showDiffDialog = false },
+                    title = {
+                        Text(msg.filePath ?: "Diff", fontFamily = FontFamily.Monospace, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    text = {
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 360.dp)
+                                .verticalScroll(rememberScrollState())
+                                .horizontalScroll(rememberScrollState())
+                                .background(Color(0xFF0D1117), RoundedCornerShape(8.dp))
+                                .padding(8.dp)
+                        ) {
+                            val lines = (msg.diffPreview ?: "Нет подробного diff").lines()
+                            lines.forEach { line ->
+                                val lineColor = when {
+                                    line.startsWith("+") -> NeonGreen
+                                    line.startsWith("-") -> NeonRed
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Text(line, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = lineColor)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        if (!msg.isReverted) {
+                            Button(onClick = { onRevert(); showDiffDialog = false }) {
+                                Text("Откатить (Revert)")
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDiffDialog = false }) { Text("Закрыть") }
+                    }
+                )
+            }
             Surface(
                 color = Color(0xFF121821),
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showDiffDialog = true }
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -680,21 +773,23 @@ private fun ChatBubble(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = msg.filePath ?: msg.text,
+                        text = if (msg.isReverted) "↩ ${msg.filePath ?: msg.text} (откачено)" else (msg.filePath ?: msg.text),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
+                        color = if (msg.isReverted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (msg.addedLines > 0) {
                             Text("+${msg.addedLines}", color = NeonGreen, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                         if (msg.removedLines > 0) {
                             Text("-${msg.removedLines}", color = NeonRed, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
+                        Text("Diff", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -815,6 +910,7 @@ private fun FilesTab(
     onClosePreview: () -> Unit,
     onSaveFile: (String, String) -> Unit,
     onCreateFile: (String) -> Unit,
+    onImportGitHub: (String) -> Unit,
     onLaunchWeb: (String) -> Unit,
     onCloseWeb: () -> Unit,
     onConsoleLog: (String) -> Unit,
@@ -896,12 +992,17 @@ private fun FilesTab(
     }
 
     if (state.selectedFilePath != null && state.selectedFileContent != null) {
-        var editedText by remember(state.selectedFilePath, state.selectedFileContent) {
-            mutableStateOf(state.selectedFileContent)
+        var editedValue by remember(state.selectedFilePath, state.selectedFileContent) {
+            mutableStateOf(TextFieldValue(state.selectedFileContent))
         }
-        val isModified = editedText != state.selectedFileContent
+        val syntaxVisual = remember { CodeSyntaxTransformation() }
+        val isModified = editedValue.text != state.selectedFileContent
         val isHtml = state.selectedFilePath.endsWith(".html", ignoreCase = true) ||
             state.selectedFilePath.endsWith(".htm", ignoreCase = true)
+        val lineCount = remember(editedValue.text) { editedValue.text.count { it == '
+' } + 1 }
+        val qChar = '"'
+        val quickSymbols = remember { listOf("{", "}", "(", ")", "[", "]", ";", "=", qChar.toString(), "'", "<", ">", "/", "->", "    ") }
 
         Column(modifier = Modifier.fillMaxSize().padding(8.dp)) {
             Row(
@@ -924,14 +1025,14 @@ private fun FilesTab(
                 Row {
                     if (isHtml) {
                         IconButton(onClick = {
-                            if (isModified) onSaveFile(state.selectedFilePath, editedText)
+                            if (isModified) onSaveFile(state.selectedFilePath, editedValue.text)
                             onLaunchWeb(state.selectedFilePath)
                         }) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Запустить в WebView", tint = NeonGreen)
                         }
                     }
                     IconButton(
-                        onClick = { onSaveFile(state.selectedFilePath, editedText) },
+                        onClick = { onSaveFile(state.selectedFilePath, editedValue.text) },
                         enabled = isModified
                     ) {
                         Icon(
@@ -951,20 +1052,104 @@ private fun FilesTab(
                 )
             }
             HorizontalDivider()
-            OutlinedTextField(
-                value = editedText,
-                onValueChange = { editedText = it },
-                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 6.dp)
-            )
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                quickSymbols.forEach { sym ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.clickable {
+                            val t = editedValue.text
+                            val sel = editedValue.selection
+                            val start = sel.start.coerceIn(0, t.length)
+                            val end = sel.end.coerceIn(0, t.length)
+                            val minIdx = minOf(start, end)
+                            val maxIdx = maxOf(start, end)
+                            val nextText = t.substring(0, minIdx) + sym + t.substring(maxIdx)
+                            editedValue = TextFieldValue(nextText, TextRange(minIdx + sym.length))
+                        }
+                    ) {
+                        Text(
+                            text = if (sym == "    ") "TAB" else sym,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .fillMaxHeight()
+                        .background(Color(0xFF0D1117))
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 14.dp, end = 4.dp),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    for (n in 1..minOf(lineCount, 400)) {
+                        Text(
+                            text = n.toString(),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = editedValue,
+                    onValueChange = { editedValue = it },
+                    visualTransformation = syntaxVisual,
+                    textStyle = LocalTextStyle.current.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    ),
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+            }
         }
         return
     }
 
     var showNewFileDialog by remember { mutableStateOf(false) }
     var newFileName by remember { mutableStateOf("") }
+    var showGitHubDialog by remember { mutableStateOf(false) }
+    var githubUrl by remember { mutableStateOf("") }
+
+    if (showGitHubDialog) {
+        AlertDialog(
+            onDismissRequest = { showGitHubDialog = false },
+            title = { Text("Импорт с GitHub") },
+            text = {
+                OutlinedTextField(
+                    value = githubUrl,
+                    onValueChange = { githubUrl = it },
+                    label = { Text("https://github.com/user/repo") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (githubUrl.isNotBlank()) {
+                        onImportGitHub(githubUrl.trim())
+                        githubUrl = ""
+                        showGitHubDialog = false
+                    }
+                }) { Text("Скачать") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGitHubDialog = false }) { Text("Отмена") }
+            }
+        )
+    }
 
     if (showNewFileDialog) {
         AlertDialog(
@@ -1000,8 +1185,9 @@ private fun FilesTab(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Файлы", fontWeight = FontWeight.SemiBold)
-            Row {
-                TextButton(onClick = { onLaunchWeb("index.html") }) { Text("▶ WebView") }
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton(onClick = { onLaunchWeb("index.html") }) { Text("▶ Web") }
+                TextButton(onClick = { showGitHubDialog = true }, enabled = !state.isImportingRepo) { Text("GitHub") }
                 TextButton(onClick = { showNewFileDialog = true }) { Text("+ Файл") }
                 TextButton(onClick = onAddExtraFolder) { Text("+ Папка") }
                 IconButton(onClick = onRefresh) {
@@ -1130,7 +1316,11 @@ private fun JdkTab(
 private fun SettingsTab(
     state: MainUiState,
     onCheckKey: (String, String) -> Unit,
-    onSave: (AppSettings) -> Unit
+    onSave: (AppSettings) -> Unit,
+    onSaveProfile: (String) -> Unit,
+    onSelectProfile: (String) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onToggleAutoFallback: (Boolean) -> Unit
 ) {
     var apiKey by remember(state.settings) { mutableStateOf(state.settings.apiKey) }
     var customUrl by remember(state.settings) { mutableStateOf(state.settings.customBaseUrl) }
@@ -1281,5 +1471,105 @@ private fun SettingsTab(
         if (savedBanner) {
             Text("Настройки сохранены.", color = NeonGreen, fontSize = 13.sp)
         }
+
+        HorizontalDivider()
+
+        var showProfileDialog by remember { mutableStateOf(false) }
+        var profileNameInput by remember { mutableStateOf("") }
+        if (showProfileDialog) {
+            AlertDialog(
+                onDismissRequest = { showProfileDialog = false },
+                title = { Text("Сохранить профиль API") },
+                text = {
+                    OutlinedTextField(
+                        value = profileNameInput,
+                        onValueChange = { profileNameInput = it },
+                        label = { Text("Название (напр. OpenRouter Free)") },
+                        singleLine = true
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        onSaveProfile(profileNameInput)
+                        profileNameInput = ""
+                        showProfileDialog = false
+                    }) { Text("Сохранить") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showProfileDialog = false }) { Text("Отмена") }
+                }
+            )
+        }
+
+        Text("Профили API и авто-фоллбэк при 429", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Авто-переключение при лимите 429", fontWeight = FontWeight.Medium)
+                Text("Пробовать другой сохранённый профиль при ошибке 429", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = state.autoFallback429, onCheckedChange = onToggleAutoFallback)
+        }
+
+        OutlinedButton(
+            onClick = { showProfileDialog = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("+ Сохранить текущий ключ как профиль")
+        }
+
+        if (state.apiProfiles.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                state.apiProfiles.forEach { profile ->
+                    val isCurrent = profile.apiKey == state.settings.apiKey && profile.provider == state.settings.provider
+                    InputChip(
+                        selected = isCurrent,
+                        onClick = { onSelectProfile(profile.id) },
+                        label = { Text("${profile.name} (${profile.modelName.take(18)})", fontSize = 12.sp) },
+                        trailingIcon = {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Удалить",
+                                modifier = Modifier.size(15.dp).clickable { onDeleteProfile(profile.id) }
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+private class CodeSyntaxTransformation : VisualTransformation {
+    private val keywordRegex = Regex("\\b(fun|val|var|class|object|interface|import|package|if|else|for|while|when|return|true|false|null|function|const|let|async|await|public|private|override|suspend|data|enum)\\b")
+    private val q = '"'
+    private val stringRegex = Regex("($q[^$q\n]*$q|'[^'\n]*')")
+    private val commentRegex = Regex("//[^\n]*")
+    private val numberRegex = Regex("\\b[0-9]+(\\.[0-9]+)?\\b")
+
+    override fun filter(text: AnnotatedString): TransformedText {
+        val raw = text.text
+        val annotated = buildAnnotatedString {
+            append(raw)
+            numberRegex.findAll(raw).forEach { m ->
+                addStyle(SpanStyle(color = Color(0xFFF78C6C)), m.range.first, m.range.last + 1)
+            }
+            keywordRegex.findAll(raw).forEach { m ->
+                addStyle(SpanStyle(color = Color(0xFFC792EA), fontWeight = FontWeight.SemiBold), m.range.first, m.range.last + 1)
+            }
+            stringRegex.findAll(raw).forEach { m ->
+                addStyle(SpanStyle(color = Color(0xFFC3E88D)), m.range.first, m.range.last + 1)
+            }
+            commentRegex.findAll(raw).forEach { m ->
+                addStyle(SpanStyle(color = Color(0xFF6A737D)), m.range.first, m.range.last + 1)
+            }
+        }
+        return TransformedText(annotated, OffsetMapping.Identity)
     }
 }

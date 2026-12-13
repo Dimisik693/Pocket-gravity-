@@ -43,7 +43,9 @@ data class ChatMessage(
     val isResolved: Boolean = false,
     val isApproved: Boolean = false,
     val isStreaming: Boolean = false,
-    val attachmentNames: List<String> = emptyList()
+    val attachmentNames: List<String> = emptyList(),
+    val originalContent: String? = null,
+    val isReverted: Boolean = false
 )
 
 data class ChatSession(
@@ -124,4 +126,13 @@ data class UsageStats(
     val fiveHourPercent: Int = 0,
     val weeklyPercent: Int = 0,
     val monthlyPercent: Int = 0
+)
+
+data class ApiProfile(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val apiKey: String,
+    val provider: LlmProvider,
+    val customBaseUrl: String = "",
+    val modelName: String
 )

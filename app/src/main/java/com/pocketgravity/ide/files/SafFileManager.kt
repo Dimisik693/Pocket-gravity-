@@ -13,6 +13,10 @@ import com.pocketgravity.ide.model.ExtraFolder
 import com.pocketgravity.ide.model.FileItem
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 class SafFileManager(private val context: Context) {
 
@@ -367,5 +371,107 @@ class SafFileManager(private val context: Context) {
             return "text/plain"
         }
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    fun importGitHubRepoZip(
+        treeUri: Uri,
+        repoUrl: String,
+        onProgress: (String) -> Unit
+    ): Result<Int> = runCatching {
+        val root = DocumentFile.fromTreeUri(context, treeUri)
+            ?: error("Нет доступа к рабочей папке")
+
+        val cleanUrl = repoUrl.trim().removeSuffix("/").removeSuffix(".git")
+        val pathPart = when {
+            cleanUrl.startsWith("https://github.com/") -> cleanUrl.removePrefix("https://github.com/")
+            cleanUrl.startsWith("http://github.com/") -> cleanUrl.removePrefix("http://github.com/")
+            else -> cleanUrl
+        }
+        val segs = pathPart.split("/").filter { it.isNotBlank() }
+        require(segs.size >= 2) { "Укажите ссылку вида https://github.com/user/repo" }
+        val owner = segs[0]
+        val repo = segs[1]
+
+        val http = OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+
+        val candidates = listOf(
+            "https://github.com/$owner/$repo/archive/refs/heads/main.zip",
+            "https://github.com/$owner/$repo/archive/refs/heads/master.zip"
+        )
+
+        var resp: okhttp3.Response? = null
+        for (url in candidates) {
+            onProgress("Скачивание $owner/$repo...")
+            val r = http.newCall(Request.Builder().url(url).get().build()).execute()
+            if (r.isSuccessful) {
+                resp = r
+                break
+            }
+            r.close()
+        }
+        val activeResp = resp ?: error("Не удалось скачать репозиторий (проверьте ссылку и ветку main/master).")
+
+        val dirCache = hashMapOf("" to root)
+        fun getOrCreateDir(dirPath: String): DocumentFile {
+            dirCache[dirPath]?.let { return it }
+            val parts = dirPath.split("/").filter { it.isNotEmpty() }
+            var curr = root
+            var acc = ""
+            for (part in parts) {
+                acc = if (acc.isEmpty()) part else "$acc/$part"
+                val cached = dirCache[acc]
+                if (cached != null) {
+                    curr = cached
+                } else {
+                    val found = curr.findFile(part)?.takeIf { it.isDirectory }
+                        ?: curr.createDirectory(part)
+                        ?: error("Не удалось создать папку $part")
+                    dirCache[acc] = found
+                    curr = found
+                }
+            }
+            return curr
+        }
+
+        var importedCount = 0
+        activeResp.use { r ->
+            val stream = r.body?.byteStream() ?: error("Пустой ZIP-ответ")
+            ZipInputStream(stream).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val rawName = entry.name
+                        val slashIdx = rawName.indexOf('/')
+                        val relPath = if (slashIdx >= 0) rawName.substring(slashIdx + 1) else rawName
+                        if (relPath.isNotBlank() && !relPath.startsWith(".git/") && entry.size <= 512_000L) {
+                            val bytes = zis.readBytes()
+                            if (bytes.size <= 512_000) {
+                                val parentPath = relPath.substringBeforeLast('/', "")
+                                val fileName = relPath.substringAfterLast('/')
+                                val targetDir = getOrCreateDir(parentPath)
+                                val existing = targetDir.findFile(fileName)
+                                val targetFile = existing ?: targetDir.createFile(guessMimeType(fileName), fileName)
+                                if (targetFile != null) {
+                                    context.contentResolver.openOutputStream(targetFile.uri, "wt")?.use { out ->
+                                        out.write(bytes)
+                                        out.flush()
+                                    }
+                                    importedCount++
+                                    if (importedCount % 10 == 0) {
+                                        onProgress("Распаковано файлов: $importedCount...")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+        }
+        importedCount
     }
 }

@@ -21,7 +21,9 @@ import com.pocketgravity.ide.model.LlmProvider
 import com.pocketgravity.ide.model.MessageRole
 import com.pocketgravity.ide.model.ModelOption
 import com.pocketgravity.ide.model.PendingApproval
+import com.pocketgravity.ide.model.ApiProfile
 import com.pocketgravity.ide.model.UsageStats
+import com.pocketgravity.ide.storage.ApiProfilesStore
 import com.pocketgravity.ide.storage.ChatHistoryStore
 import com.pocketgravity.ide.storage.UsageTracker
 import kotlinx.coroutines.CancellationException
@@ -56,7 +58,10 @@ data class MainUiState(
     val fileEditorStatus: String = "",
     val webPreviewUrl: String? = null,
     val webConsoleLogs: List<String> = emptyList(),
-    val usageStats: UsageStats = UsageStats()
+    val usageStats: UsageStats = UsageStats(),
+    val apiProfiles: List<ApiProfile> = emptyList(),
+    val autoFallback429: Boolean = true,
+    val isImportingRepo: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -65,6 +70,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val fileManager = SafFileManager(application)
     private val llmClient = UniversalLlmClient()
     private val historyStore = ChatHistoryStore(application)
+    private val profilesStore = ApiProfilesStore(application)
     private val usageTracker = UsageTracker(application)
     val jdkManager = JdkManager(fileManager)
     private val orchestrator = AgentOrchestrator(fileManager, llmClient)
@@ -106,7 +112,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 settings = settings,
                 folderUri = savedUri,
                 availableModels = llmClient.geminiCurated.filter { m -> !m.isPaidOnly },
-                usageStats = usageTracker.getStats()
+                usageStats = usageTracker.getStats(),
+                apiProfiles = profilesStore.loadProfiles(),
+                autoFallback429 = prefs.getBoolean("auto_fallback_429", true)
             )
         }
         if (savedUri != null) refreshFiles(savedUri)
@@ -381,6 +389,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     folderUri = uri,
                     extraFolders = _uiState.value.extraFolders,
                     settings = _uiState.value.settings,
+                    fallbackProfiles = _uiState.value.apiProfiles,
+                    autoFallback429 = _uiState.value.autoFallback429,
                     onStatusText = { status -> _uiState.update { it.copy(thinkingStatusText = status) } },
                     onMessage = { msg -> appendMessage(msg) },
                     onUpdateMessage = { id, transform ->
@@ -411,6 +421,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetUsageStats() {
         usageTracker.reset()
         _uiState.update { it.copy(usageStats = usageTracker.getStats()) }
+    }
+
+    fun toggleAutoFallback429(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_fallback_429", enabled).apply()
+        _uiState.update { it.copy(autoFallback429 = enabled) }
+    }
+
+    fun saveCurrentAsProfile(name: String) {
+        val s = _uiState.value.settings
+        val cleanName = name.trim().ifBlank { s.provider.displayName }
+        val profile = ApiProfile(
+            name = cleanName,
+            apiKey = s.apiKey,
+            provider = s.provider,
+            customBaseUrl = s.customBaseUrl,
+            modelName = s.modelName
+        )
+        val updated = _uiState.value.apiProfiles.filterNot { it.name.equals(cleanName, ignoreCase = true) } + profile
+        profilesStore.saveProfiles(updated)
+        _uiState.update { it.copy(apiProfiles = updated) }
+    }
+
+    fun selectProfile(profileId: String) {
+        val profile = _uiState.value.apiProfiles.firstOrNull { it.id == profileId } ?: return
+        val newSettings = _uiState.value.settings.copy(
+            apiKey = profile.apiKey,
+            provider = profile.provider,
+            customBaseUrl = profile.customBaseUrl,
+            modelName = profile.modelName
+        )
+        updateSettings(newSettings)
+        checkApiKeyAndLoadModels(profile.apiKey, profile.customBaseUrl)
+    }
+
+    fun deleteProfile(profileId: String) {
+        val updated = _uiState.value.apiProfiles.filterNot { it.id == profileId }
+        profilesStore.saveProfiles(updated)
+        _uiState.update { it.copy(apiProfiles = updated) }
+    }
+
+    fun revertFileChange(messageId: String) {
+        val uri = _uiState.value.folderUri ?: return
+        val msg = _uiState.value.messages.firstOrNull { it.id == messageId } ?: return
+        val rawPath = msg.filePath ?: return
+        if (msg.isReverted) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val (targetUri, rel) = fileManager.resolveFolderUri(uri, _uiState.value.extraFolders, rawPath)
+            val res = if (msg.originalContent != null) {
+                fileManager.writeFile(targetUri, rel, msg.originalContent)
+            } else {
+                fileManager.deleteFile(targetUri, rel)
+            }
+            res.fold(
+                onSuccess = {
+                    refreshFiles(uri)
+                    _uiState.update { st ->
+                        st.copy(messages = st.messages.map { if (it.id == messageId) it.copy(isReverted = true) else it })
+                    }
+                    persistActiveSession()
+                },
+                onFailure = { err ->
+                    appendMessage(ChatMessage(role = MessageRole.ERROR, text = "Не удалось откатить $rawPath: ${err.message}"))
+                }
+            )
+        }
+    }
+
+    fun importGitHubRepo(repoUrl: String) {
+        val uri = _uiState.value.folderUri ?: run {
+            _uiState.update { it.copy(fileEditorStatus = "Сначала выберите рабочую папку сверху") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isImportingRepo = true, fileEditorStatus = "Подготовка импорта...") }
+            fileManager.importGitHubRepoZip(uri, repoUrl) { prog ->
+                _uiState.update { it.copy(fileEditorStatus = prog) }
+            }.fold(
+                onSuccess = { count ->
+                    refreshFiles(uri)
+                    _uiState.update { it.copy(isImportingRepo = false, fileEditorStatus = "Импортировано файлов: $count") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isImportingRepo = false, fileEditorStatus = "Ошибка GitHub: ${err.message}") }
+                }
+            )
+        }
     }
 
     fun approveChange(approved: Boolean) {

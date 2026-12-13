@@ -4,6 +4,7 @@ import android.net.Uri
 import com.pocketgravity.ide.api.AgentToolCall
 import com.pocketgravity.ide.api.UniversalLlmClient
 import com.pocketgravity.ide.files.SafFileManager
+import com.pocketgravity.ide.model.ApiProfile
 import com.pocketgravity.ide.model.AppSettings
 import com.pocketgravity.ide.model.ChatAttachment
 import com.pocketgravity.ide.model.ChatMessage
@@ -91,6 +92,8 @@ class AgentOrchestrator(
         folderUri: Uri,
         extraFolders: List<ExtraFolder>,
         settings: AppSettings,
+        fallbackProfiles: List<ApiProfile> = emptyList(),
+        autoFallback429: Boolean = true,
         onStatusText: (String) -> Unit,
         onMessage: (ChatMessage) -> Unit,
         onUpdateMessage: (String, (ChatMessage) -> ChatMessage) -> Unit,
@@ -119,23 +122,25 @@ class AgentOrchestrator(
             return
         }
 
-        val conversation = buildConversationHistory(settings, priorMessages, userPrompt, attachments)
-        val sysPrompt = buildSystemPrompt(settings.targetJdkVersion, extraFolders, recentChatsMemory)
+        val resolvedPrompt = resolveAtFileMentions(userPrompt, folderUri, extraFolders)
+        var activeSettings = settings
+        val conversation = buildConversationHistory(activeSettings, priorMessages, resolvedPrompt, attachments)
+        val sysPrompt = buildSystemPrompt(activeSettings.targetJdkVersion, extraFolders, recentChatsMemory)
 
-        for (step in 1..settings.maxSteps) {
+        for (step in 1..activeSettings.maxSteps) {
             onStatusText("Думает...")
             val streamMsg = ChatMessage(role = MessageRole.ASSISTANT, text = "", isStreaming = true)
             var streamInserted = false
 
-            val turnResult = llmClient.streamNextStepWithRetry(
-                provider = settings.provider,
-                apiKey = settings.apiKey,
-                customBaseUrl = settings.customBaseUrl,
-                modelName = settings.modelName,
+            var attemptResult = llmClient.streamNextStepWithRetry(
+                provider = activeSettings.provider,
+                apiKey = activeSettings.apiKey,
+                customBaseUrl = activeSettings.customBaseUrl,
+                modelName = activeSettings.modelName,
                 conversation = conversation,
                 systemPrompt = sysPrompt,
                 includeTools = true,
-                includeThoughts = settings.showThoughts,
+                includeThoughts = activeSettings.showThoughts,
                 onStatusText = onStatusText,
                 onPartialThoughts = { th ->
                     if (!streamInserted) {
@@ -154,7 +159,61 @@ class AgentOrchestrator(
                         onUpdateMessage(streamMsg.id) { it.copy(text = partial) }
                     }
                 }
-            ).getOrElse { err ->
+            )
+
+            if (attemptResult.isFailure && autoFallback429) {
+                val errMsg = attemptResult.exceptionOrNull()?.message.orEmpty()
+                if (errMsg.contains("429") || errMsg.contains("Лимит")) {
+                    val candidates = fallbackProfiles.filter {
+                        it.apiKey != activeSettings.apiKey || it.provider != activeSettings.provider || it.customBaseUrl != activeSettings.customBaseUrl
+                    }
+                    for (alt in candidates) {
+                        onStatusText("Лимит 429 — переключение на профиль ${alt.name}...")
+                        val altSettings = activeSettings.copy(
+                            apiKey = alt.apiKey,
+                            provider = alt.provider,
+                            customBaseUrl = alt.customBaseUrl,
+                            modelName = alt.modelName
+                        )
+                        val altRes = llmClient.streamNextStepWithRetry(
+                            provider = altSettings.provider,
+                            apiKey = altSettings.apiKey,
+                            customBaseUrl = altSettings.customBaseUrl,
+                            modelName = altSettings.modelName,
+                            conversation = conversation,
+                            systemPrompt = sysPrompt,
+                            includeTools = true,
+                            includeThoughts = altSettings.showThoughts,
+                            onStatusText = onStatusText,
+                            onPartialThoughts = { th ->
+                                if (!streamInserted) {
+                                    onMessage(streamMsg.copy(thoughts = th))
+                                    streamInserted = true
+                                } else {
+                                    onUpdateMessage(streamMsg.id) { it.copy(thoughts = th) }
+                                }
+                            },
+                            onPartialText = { partial ->
+                                onStatusText("Пишет ответ...")
+                                if (!streamInserted) {
+                                    onMessage(streamMsg.copy(text = partial))
+                                    streamInserted = true
+                                } else {
+                                    onUpdateMessage(streamMsg.id) { it.copy(text = partial) }
+                                }
+                            }
+                        )
+                        if (altRes.isSuccess) {
+                            activeSettings = altSettings
+                            attemptResult = altRes
+                            onMessage(ChatMessage(role = MessageRole.ASSISTANT, text = "⚡ Авто-переключение на профиль «${alt.name}» (${alt.modelName})."))
+                            break
+                        }
+                    }
+                }
+            }
+
+            val turnResult = attemptResult.getOrElse { err ->
                 onStatusText("")
                 onMessage(ChatMessage(role = MessageRole.ERROR, text = err.message ?: "Ошибка API"))
                 return
@@ -500,7 +559,9 @@ class AgentOrchestrator(
                 val rawPath = args.optString("path", "")
                 val (targetUri, rel) = fileManager.resolveFolderUri(folderUri, extraFolders, rawPath)
                 val newContent = args.optString("content", "")
-                val oldContent = fileManager.readFile(targetUri, rel, 200_000).getOrDefault("")
+                val oldRes = fileManager.readFile(targetUri, rel, 200_000)
+                val existed = oldRes.isSuccess
+                val oldContent = oldRes.getOrDefault("")
                 val diff = fileManager.computeDiffResult(oldContent, newContent)
 
                 val approved = requestApprovalIfNeeded(
@@ -511,7 +572,17 @@ class AgentOrchestrator(
                 fileManager.writeFile(targetUri, rel, newContent).fold(
                     onSuccess = {
                         onFilesChanged()
-                        onMessage(ChatMessage(role = MessageRole.FILE_CHANGE, text = "Изменён", filePath = rawPath, addedLines = diff.addedLines, removedLines = diff.removedLines))
+                        onMessage(
+                            ChatMessage(
+                                role = MessageRole.FILE_CHANGE,
+                                text = "Изменён",
+                                filePath = rawPath,
+                                diffPreview = diff.preview,
+                                addedLines = diff.addedLines,
+                                removedLines = diff.removedLines,
+                                originalContent = if (existed) oldContent else null
+                            )
+                        )
                         it
                     },
                     onFailure = { "Ошибка: ${it.message}" }
@@ -523,6 +594,7 @@ class AgentOrchestrator(
                 val (targetUri, rel) = fileManager.resolveFolderUri(folderUri, extraFolders, rawPath)
                 val target = args.optString("target_text", "")
                 val replacement = args.optString("replacement_text", "")
+                val oldContent = fileManager.readFile(targetUri, rel, 200_000).getOrNull()
                 val diff = fileManager.computeDiffResult(target, replacement)
 
                 val approved = requestApprovalIfNeeded(
@@ -533,7 +605,17 @@ class AgentOrchestrator(
                 fileManager.patchFile(targetUri, rel, target, replacement).fold(
                     onSuccess = {
                         onFilesChanged()
-                        onMessage(ChatMessage(role = MessageRole.FILE_CHANGE, text = "Патч", filePath = rawPath, addedLines = diff.addedLines, removedLines = diff.removedLines))
+                        onMessage(
+                            ChatMessage(
+                                role = MessageRole.FILE_CHANGE,
+                                text = "Патч",
+                                filePath = rawPath,
+                                diffPreview = diff.preview,
+                                addedLines = diff.addedLines,
+                                removedLines = diff.removedLines,
+                                originalContent = oldContent
+                            )
+                        )
                         it
                     },
                     onFailure = { "Ошибка: ${it.message}" }
@@ -543,8 +625,8 @@ class AgentOrchestrator(
             "delete_file" -> {
                 val rawPath = args.optString("path", "")
                 val (targetUri, rel) = fileManager.resolveFolderUri(folderUri, extraFolders, rawPath)
-                val oldContent = fileManager.readFile(targetUri, rel, 200_000).getOrDefault("")
-                val removedCount = if (oldContent.isEmpty()) 1 else oldContent.lines().size
+                val oldContent = fileManager.readFile(targetUri, rel, 200_000).getOrNull()
+                val removedCount = if (oldContent.isNullOrEmpty()) 1 else oldContent.lines().size
 
                 val approved = requestApprovalIfNeeded(
                     autoApprove, "Удаление: $rawPath", rawPath, "- Удалить $rawPath", 0, removedCount,
@@ -554,7 +636,17 @@ class AgentOrchestrator(
                 fileManager.deleteFile(targetUri, rel).fold(
                     onSuccess = {
                         onFilesChanged()
-                        onMessage(ChatMessage(role = MessageRole.FILE_CHANGE, text = "Удалён", filePath = rawPath, addedLines = 0, removedLines = removedCount))
+                        onMessage(
+                            ChatMessage(
+                                role = MessageRole.FILE_CHANGE,
+                                text = "Удалён",
+                                filePath = rawPath,
+                                diffPreview = "- Удалён файл $rawPath",
+                                addedLines = 0,
+                                removedLines = removedCount,
+                                originalContent = oldContent
+                            )
+                        )
                         it
                     },
                     onFailure = { "Ошибка: ${it.message}" }
@@ -593,6 +685,30 @@ class AgentOrchestrator(
         onPendingApproval(null)
         onUpdateMessage(diffMsg.id) { it.copy(isResolved = true, isApproved = decision) }
         return decision
+    }
+
+    private fun resolveAtFileMentions(
+        prompt: String,
+        folderUri: Uri,
+        extraFolders: List<ExtraFolder>
+    ): String {
+        val tokens = Regex("@([A-Za-z0-9_./-]+)").findAll(prompt)
+            .map { it.groupValues[1] }
+            .distinct()
+            .take(4)
+            .toList()
+        if (tokens.isEmpty()) return prompt
+
+        val sb = StringBuilder(prompt)
+        tokens.forEach { pathToken ->
+            val (targetUri, rel) = fileManager.resolveFolderUri(folderUri, extraFolders, "@$pathToken")
+            val content = fileManager.readFile(targetUri, rel, 20_000).getOrNull()
+                ?: fileManager.readFile(folderUri, pathToken, 20_000).getOrNull()
+            if (content != null) {
+                sb.append("\n\n[Упомянутый файл @$pathToken]:\n$content")
+            }
+        }
+        return sb.toString()
     }
 
     private fun formatArgs(call: AgentToolCall): String {
