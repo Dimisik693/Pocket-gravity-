@@ -231,6 +231,11 @@ fun MainScreen(
                             onRefresh = { viewModel.refreshFiles() },
                             onOpenFile = { viewModel.openFilePreview(it) },
                             onClosePreview = { viewModel.closeFilePreview() },
+                            onSaveFile = { path, content -> viewModel.saveEditedFile(path, content) },
+                            onCreateFile = { name -> viewModel.createNewFile(name) },
+                            onLaunchWeb = { entry -> viewModel.launchWebPreview(entry) },
+                            onCloseWeb = { viewModel.closeWebPreview() },
+                            onConsoleLog = { log -> viewModel.appendConsoleLog(log) },
                             onAddExtraFolder = onPickExtraFolder
                         )
                         2 -> JdkTab(state = state, viewModel = viewModel)
@@ -721,28 +726,184 @@ private fun FilesTab(
     onRefresh: () -> Unit,
     onOpenFile: (FileItem) -> Unit,
     onClosePreview: () -> Unit,
+    onSaveFile: (String, String) -> Unit,
+    onCreateFile: (String) -> Unit,
+    onLaunchWeb: (String) -> Unit,
+    onCloseWeb: () -> Unit,
+    onConsoleLog: (String) -> Unit,
     onAddExtraFolder: () -> Unit
 ) {
-    if (state.selectedFilePath != null && state.selectedFileContent != null) {
-        Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClosePreview) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
+    if (state.webPreviewUrl != null) {
+        var webViewRef by remember { mutableStateOf<android.webkit.WebView?>(null) }
+        var showConsole by remember { mutableStateOf(false) }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onCloseWeb) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Закрыть")
+                    }
+                    Text("WebView Превью", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 }
-                Text(state.selectedFilePath, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Row {
+                    TextButton(onClick = { showConsole = !showConsole }) {
+                        Text("Консоль (${state.webConsoleLogs.size})")
+                    }
+                    IconButton(onClick = { webViewRef?.reload() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Обновить")
+                    }
+                }
             }
             HorizontalDivider()
-            Text(
-                text = state.selectedFileContent,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
+            androidx.compose.ui.viewinterop.AndroidView(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                factory = { ctx ->
+                    android.webkit.WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = true
+                        @Suppress("DEPRECATION")
+                        settings.allowFileAccessFromFileURLs = true
+                        @Suppress("DEPRECATION")
+                        settings.allowUniversalAccessFromFileURLs = true
+                        webViewClient = android.webkit.WebViewClient()
+                        webChromeClient = object : android.webkit.WebChromeClient() {
+                            override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
+                                if (msg != null) {
+                                    onConsoleLog("[${msg.messageLevel().name}] ${msg.message()} (стр. ${msg.lineNumber()})")
+                                }
+                                return true
+                            }
+                        }
+                        loadUrl(state.webPreviewUrl)
+                        webViewRef = this
+                    }
+                },
+                update = { wv ->
+                    if (wv.url != state.webPreviewUrl) {
+                        wv.loadUrl(state.webPreviewUrl)
+                    }
+                }
+            )
+            if (showConsole) {
+                Surface(
+                    color = Color(0xFF0D1117),
+                    modifier = Modifier.fillMaxWidth().height(150.dp)
+                ) {
+                    LazyColumn(modifier = Modifier.padding(8.dp)) {
+                        items(state.webConsoleLogs) { log ->
+                            Text(log, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color(0xFF9DD2FF))
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    if (state.selectedFilePath != null && state.selectedFileContent != null) {
+        var editedText by remember(state.selectedFilePath, state.selectedFileContent) {
+            mutableStateOf(state.selectedFileContent)
+        }
+        val isModified = editedText != state.selectedFileContent
+        val isHtml = state.selectedFilePath.endsWith(".html", ignoreCase = true) ||
+            state.selectedFilePath.endsWith(".htm", ignoreCase = true)
+
+        Column(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    IconButton(onClick = onClosePreview) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
+                    }
+                    Text(
+                        text = if (isModified) "• ${state.selectedFilePath}" else state.selectedFilePath,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row {
+                    if (isHtml) {
+                        IconButton(onClick = {
+                            if (isModified) onSaveFile(state.selectedFilePath, editedText)
+                            onLaunchWeb(state.selectedFilePath)
+                        }) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Запустить в WebView", tint = NeonGreen)
+                        }
+                    }
+                    IconButton(
+                        onClick = { onSaveFile(state.selectedFilePath, editedText) },
+                        enabled = isModified
+                    ) {
+                        Icon(
+                            Icons.Default.Save,
+                            contentDescription = "Сохранить",
+                            tint = if (isModified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (state.fileEditorStatus.isNotBlank()) {
+                Text(
+                    text = state.fileEditorStatus,
+                    fontSize = 11.sp,
+                    color = NeonGreen,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                )
+            }
+            HorizontalDivider()
+            OutlinedTextField(
+                value = editedText,
+                onValueChange = { editedText = it },
+                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(top = 8.dp)
+                    .padding(top = 6.dp)
             )
         }
         return
+    }
+
+    var showNewFileDialog by remember { mutableStateOf(false) }
+    var newFileName by remember { mutableStateOf("") }
+
+    if (showNewFileDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewFileDialog = false },
+            title = { Text("Новый файл") },
+            text = {
+                OutlinedTextField(
+                    value = newFileName,
+                    onValueChange = { newFileName = it },
+                    label = { Text("Путь/имя (например, index.html)") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (newFileName.isNotBlank()) {
+                        onCreateFile(newFileName.trim())
+                        newFileName = ""
+                        showNewFileDialog = false
+                    }
+                }) { Text("Создать") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFileDialog = false }) { Text("Отмена") }
+            }
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -751,11 +912,23 @@ private fun FilesTab(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Дерево рабочей папки", fontWeight = FontWeight.SemiBold)
+            Text("Файлы", fontWeight = FontWeight.SemiBold)
             Row {
+                TextButton(onClick = { onLaunchWeb("index.html") }) { Text("▶ WebView") }
+                TextButton(onClick = { showNewFileDialog = true }) { Text("+ Файл") }
                 TextButton(onClick = onAddExtraFolder) { Text("+ Папка") }
-                TextButton(onClick = onRefresh) { Text("Обновить") }
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Обновить")
+                }
             }
+        }
+        if (state.fileEditorStatus.isNotBlank()) {
+            Text(
+                text = state.fileEditorStatus,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+            )
         }
         if (state.extraFolders.isNotEmpty()) {
             Text(

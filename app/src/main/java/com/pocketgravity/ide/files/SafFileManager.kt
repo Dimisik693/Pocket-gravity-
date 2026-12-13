@@ -323,6 +323,33 @@ class SafFileManager(private val context: Context) {
         return DiffResult(addedLines = added, removedLines = removed, preview = preview)
     }
 
+    fun exportFolderToCache(treeUri: Uri, targetDir: java.io.File): Result<Int> = runCatching {
+        if (targetDir.exists()) targetDir.deleteRecursively()
+        targetDir.mkdirs()
+        val root = DocumentFile.fromTreeUri(context, treeUri) ?: error("Нет доступа к папке")
+        var count = 0
+        fun copyDir(dir: DocumentFile, outDir: java.io.File, depth: Int) {
+            if (depth > 4 || count > 80) return
+            for (child in dir.listFiles()) {
+                val name = child.name ?: continue
+                if (name.startsWith(".") || name == "build" || name == "node_modules") continue
+                if (child.isDirectory) {
+                    val sub = java.io.File(outDir, name)
+                    sub.mkdirs()
+                    copyDir(child, sub, depth + 1)
+                } else if (child.length() < 5 * 1024 * 1024) {
+                    val outFile = java.io.File(outDir, name)
+                    context.contentResolver.openInputStream(child.uri)?.use { inp ->
+                        outFile.outputStream().use { out -> inp.copyTo(out) }
+                    }
+                    count++
+                }
+            }
+        }
+        copyDir(root, targetDir, 0)
+        count
+    }
+
     private fun resolveDocument(root: DocumentFile, relativePath: String): DocumentFile? {
         val parts = relativePath.trim().trim('/').split("/").filter { it.isNotEmpty() }
         var current: DocumentFile? = root

@@ -235,14 +235,25 @@ class UniversalLlmClient {
             error("Ошибка ${provider.displayName} (${resp.code}): $body")
         }
         val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
+        val skipWords = listOf("whisper", "tts", "embed", "rerank", "dall-e", "flux", "sdxl", "stable-diffusion", "parse", "deplot", "fuyu", "kosmos", "alphafold", "boltz", "esmfold", "diffdock", "fourcastnet", "weather")
         val list = mutableListOf<ModelOption>()
         for (i in 0 until arr.length()) {
             val id = arr.getJSONObject(i).optString("id")
-            if (id.isNotBlank() && !id.contains("whisper") && !id.contains("tts") && !id.contains("embedding") && !id.contains("dall-e")) {
-                list.add(ModelOption(id, id, provider, provider != LlmProvider.GROQ, provider.displayName))
+            val lower = id.lowercase()
+            if (id.isNotBlank() && skipWords.none { lower.contains(it) }) {
+                list.add(ModelOption(id, id, provider, provider != LlmProvider.GROQ && provider != LlmProvider.NVIDIA, provider.displayName))
             }
         }
-        return list.sortedBy { it.id }.take(60)
+        val preferred = listOf(
+            "meta/llama-3.3-70b-instruct",
+            "qwen/qwen2.5-coder-32b-instruct",
+            "nvidia/llama-3.1-nemotron-70b-instruct",
+            "mistralai/mixtral-8x22b-instruct-v0.1"
+        )
+        return list.sortedWith(compareBy<ModelOption> { opt ->
+            val idx = preferred.indexOf(opt.id)
+            if (idx >= 0) idx else 100
+        }.thenBy { it.id }).take(250)
     }
 
     suspend fun streamNextStepWithRetry(
@@ -346,6 +357,9 @@ class UniversalLlmClient {
         if (!resp.isSuccessful) {
             val errBody = resp.body?.string().orEmpty()
             val retryHdr = resp.header("Retry-After")?.let { "Retry after ${it}s. " }.orEmpty()
+            if (resp.code == 404 && provider == LlmProvider.NVIDIA) {
+                error("NVIDIA 404 (модель '$modelName' не найдена или у аккаунта на build.nvidia.com не включены Public API Endpoints). Попробуйте выбрать в Настройках другую модель или проверьте права ключа на build.nvidia.com.")
+            }
             error("API ошибка ${resp.code}: $retryHdr$errBody")
         }
 
@@ -449,6 +463,9 @@ class UniversalLlmClient {
         if (!resp.isSuccessful) {
             val errBody = resp.body?.string().orEmpty()
             val retryHdr = resp.header("Retry-After")?.let { "Retry after ${it}s. " }.orEmpty()
+            if (resp.code == 404 && provider == LlmProvider.NVIDIA) {
+                error("NVIDIA 404 (модель '$modelName' не найдена или у аккаунта на build.nvidia.com не включены Public API Endpoints). Попробуйте выбрать в Настройках другую модель или проверьте права ключа на build.nvidia.com.")
+            }
             error("API ошибка ${resp.code}: $retryHdr$errBody")
         }
 

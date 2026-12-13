@@ -48,7 +48,10 @@ data class MainUiState(
     val isRunning: Boolean = false,
     val thinkingStatusText: String = "",
     val pendingApproval: PendingApproval? = null,
-    val jdkStatusText: String = ""
+    val jdkStatusText: String = "",
+    val fileEditorStatus: String = "",
+    val webPreviewUrl: String? = null,
+    val webConsoleLogs: List<String> = emptyList()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -211,7 +214,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeFilePreview() {
-        _uiState.update { it.copy(selectedFilePath = null, selectedFileContent = null) }
+        _uiState.update { it.copy(selectedFilePath = null, selectedFileContent = null, fileEditorStatus = "") }
+    }
+
+    fun saveEditedFile(relativePath: String, newContent: String) {
+        val uri = _uiState.value.folderUri ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            fileManager.writeFile(uri, relativePath, newContent).fold(
+                onSuccess = {
+                    refreshFiles(uri)
+                    _uiState.update {
+                        it.copy(selectedFileContent = newContent, fileEditorStatus = "Сохранено")
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(fileEditorStatus = "Ошибка: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun createNewFile(relativePath: String) {
+        val uri = _uiState.value.folderUri ?: return
+        val clean = relativePath.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            fileManager.writeFile(uri, clean, "").fold(
+                onSuccess = {
+                    refreshFiles(uri)
+                    _uiState.update {
+                        it.copy(selectedFilePath = clean, selectedFileContent = "", fileEditorStatus = "Файл создан")
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(fileEditorStatus = "Ошибка: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun launchWebPreview(entryFile: String = "index.html") {
+        val uri = _uiState.value.folderUri ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val cacheDir = java.io.File(getApplication<Application>().cacheDir, "web_preview")
+            fileManager.exportFolderToCache(uri, cacheDir).fold(
+                onSuccess = {
+                    val target = java.io.File(cacheDir, entryFile)
+                    if (!target.exists()) {
+                        _uiState.update { it.copy(fileEditorStatus = "Файл $entryFile не найден в папке") }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                webPreviewUrl = "file://${target.absolutePath}?t=${System.currentTimeMillis()}",
+                                webConsoleLogs = emptyList(),
+                                fileEditorStatus = ""
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(fileEditorStatus = "Ошибка превью: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun closeWebPreview() {
+        _uiState.update { it.copy(webPreviewUrl = null, webConsoleLogs = emptyList()) }
+    }
+
+    fun appendConsoleLog(line: String) {
+        _uiState.update { it.copy(webConsoleLogs = (it.webConsoleLogs + line).takeLast(50)) }
     }
 
     fun updateSettings(newSettings: AppSettings) {
