@@ -8,9 +8,12 @@ import androidx.lifecycle.viewModelScope
 import com.pocketgravity.ide.agent.AgentOrchestrator
 import com.pocketgravity.ide.api.GeminiAgentClient
 import com.pocketgravity.ide.files.SafFileManager
+import com.pocketgravity.ide.jdk.JdkManager
+import com.pocketgravity.ide.model.ApiKeyTier
 import com.pocketgravity.ide.model.AppSettings
 import com.pocketgravity.ide.model.ChatMessage
 import com.pocketgravity.ide.model.FileItem
+import com.pocketgravity.ide.model.GeminiModelOption
 import com.pocketgravity.ide.model.MessageRole
 import com.pocketgravity.ide.model.PendingApproval
 import kotlinx.coroutines.Dispatchers
@@ -28,8 +31,14 @@ data class MainUiState(
     val selectedFilePath: String? = null,
     val selectedFileContent: String? = null,
     val settings: AppSettings = AppSettings(),
+    val availableModels: List<GeminiModelOption> = emptyList(),
+    val keyTier: ApiKeyTier = ApiKeyTier.UNKNOWN,
+    val tierStatusMessage: String = "Введите API Key и нажмите «Проверить ключ»",
+    val isCheckingKey: Boolean = false,
     val isRunning: Boolean = false,
-    val pendingApproval: PendingApproval? = null
+    val thinkingStatusText: String = "",
+    val pendingApproval: PendingApproval? = null,
+    val jdkStatusText: String = ""
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -37,6 +46,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("pocket_gravity_prefs", Context.MODE_PRIVATE)
     private val fileManager = SafFileManager(application)
     private val geminiClient = GeminiAgentClient()
+    val jdkManager = JdkManager(fileManager)
     private val orchestrator = AgentOrchestrator(fileManager, geminiClient)
 
     private val _uiState = MutableStateFlow(MainUiState())
@@ -46,13 +56,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val savedUri = prefs.getString("folder_uri", null)?.let { Uri.parse(it) }
         val settings = AppSettings(
             apiKey = prefs.getString("api_key", "").orEmpty(),
-            modelName = prefs.getString("model_name", "gemini-2.5-flash") ?: "gemini-2.5-flash",
+            modelName = prefs.getString("model_name", "gemini-4-hydrogen") ?: "gemini-4-hydrogen",
             autoApproveWrites = prefs.getBoolean("auto_approve", true),
-            maxSteps = prefs.getInt("max_steps", 15)
+            showThoughts = prefs.getBoolean("show_thoughts", true),
+            maxSteps = prefs.getInt("max_steps", 15),
+            targetJdkVersion = prefs.getInt("target_jdk", 17)
         )
-        _uiState.update { it.copy(settings = settings, folderUri = savedUri) }
-        if (savedUri != null) {
-            refreshFiles(savedUri)
+        val freeDefault = geminiClient.curatedCatalog.filter { !it.isPaidOnly }
+        _uiState.update {
+            it.copy(
+                settings = settings,
+                folderUri = savedUri,
+                availableModels = freeDefault
+            )
+        }
+        if (savedUri != null) refreshFiles(savedUri)
+        if (settings.apiKey.isNotBlank()) checkApiKeyAndLoadModels(settings.apiKey)
+    }
+
+    fun checkApiKeyAndLoadModels(apiKey: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingKey = true, tierStatusMessage = "Проверка ключа и загрузка моделей...") }
+            geminiClient.detectTierAndModels(apiKey).fold(
+                onSuccess = { res ->
+                    val currentModel = _uiState.value.settings.modelName
+                    val selected = if (res.availableModels.any { it.id == currentModel }) {
+                        currentModel
+                    } else {
+                        res.availableModels.firstOrNull()?.id ?: "gemini-4-hydrogen"
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            keyTier = res.tier,
+                            availableModels = res.availableModels,
+                            tierStatusMessage = res.statusMessage,
+                            isCheckingKey = false,
+                            settings = state.settings.copy(modelName = selected)
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            keyTier = ApiKeyTier.UNKNOWN,
+                            tierStatusMessage = err.message ?: "Ошибка проверки ключа",
+                            isCheckingKey = false
+                        )
+                    }
+                }
+            )
         }
     }
 
@@ -77,9 +129,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val content = fileManager.readFile(uri, item.relativePath)
                 .getOrElse { "Не удалось прочитать: ${it.message}" }
-            _uiState.update {
-                it.copy(selectedFilePath = item.relativePath, selectedFileContent = content)
-            }
+            _uiState.update { it.copy(selectedFilePath = item.relativePath, selectedFileContent = content) }
         }
     }
 
@@ -92,9 +142,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .putString("api_key", newSettings.apiKey)
             .putString("model_name", newSettings.modelName)
             .putBoolean("auto_approve", newSettings.autoApproveWrites)
+            .putBoolean("show_thoughts", newSettings.showThoughts)
             .putInt("max_steps", newSettings.maxSteps)
+            .putInt("target_jdk", newSettings.targetJdkVersion)
             .apply()
         _uiState.update { it.copy(settings = newSettings) }
+    }
+
+    fun setTargetJdk(version: Int) {
+        val updated = _uiState.value.settings.copy(targetJdkVersion = version.coerceIn(8, 25))
+        updateSettings(updated)
+    }
+
+    fun downloadJdkToWorkspace(version: Int) {
+        val uri = _uiState.value.folderUri
+        if (uri == null) {
+            _uiState.update { it.copy(jdkStatusText = "Сначала выберите рабочую папку сверху.") }
+            return
+        }
+        viewModelScope.launch {
+            jdkManager.downloadJdkArchiveToFolder(uri, version) { status ->
+                _uiState.update { it.copy(jdkStatusText = status) }
+            }.fold(
+                onSuccess = { msg ->
+                    refreshFiles(uri)
+                    _uiState.update { it.copy(jdkStatusText = msg) }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(jdkStatusText = "Ошибка: ${err.message}") }
+                }
+            )
+        }
     }
 
     fun sendPrompt(prompt: String) {
@@ -107,13 +185,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         appendMessage(ChatMessage(role = MessageRole.USER, text = trimmed))
-        _uiState.update { it.copy(isRunning = true) }
+        _uiState.update { it.copy(isRunning = true, thinkingStatusText = "Думает...") }
 
         viewModelScope.launch {
             orchestrator.runTask(
                 userPrompt = trimmed,
                 folderUri = uri,
                 settings = _uiState.value.settings,
+                onStatusText = { status ->
+                    _uiState.update { it.copy(thinkingStatusText = status) }
+                },
                 onMessage = { msg -> appendMessage(msg) },
                 onUpdateMessage = { id, transform ->
                     _uiState.update { state ->
@@ -125,7 +206,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 onFilesChanged = { refreshFiles(uri) }
             )
-            _uiState.update { it.copy(isRunning = false) }
+            _uiState.update { it.copy(isRunning = false, thinkingStatusText = "") }
         }
     }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
+import com.pocketgravity.ide.model.DiffResult
 import com.pocketgravity.ide.model.FileItem
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -120,6 +121,32 @@ class SafFileManager(private val context: Context) {
         "Файл сохранён: $cleanPath (${content.length} симв.)"
     }
 
+    fun writeBinaryFile(treeUri: Uri, relativePath: String, bytes: ByteArray): Result<String> = runCatching {
+        val root = DocumentFile.fromTreeUri(context, treeUri)
+            ?: error("Нет доступа к папке")
+        val cleanPath = relativePath.trim().trimStart('/')
+        val parts = cleanPath.split("/").filter { it.isNotEmpty() }
+        var currentDir = root
+        for (i in 0 until parts.size - 1) {
+            val dirName = parts[i]
+            val existing = currentDir.findFile(dirName)
+            currentDir = existing?.takeIf { it.isDirectory }
+                ?: currentDir.createDirectory(dirName)
+                ?: error("Не удалось создать папку: $dirName")
+        }
+        val fileName = parts.last()
+        var targetFile = currentDir.findFile(fileName)
+        if (targetFile == null) {
+            targetFile = currentDir.createFile("application/gzip", fileName)
+                ?: error("Не удалось создать файл: $fileName")
+        }
+        context.contentResolver.openOutputStream(targetFile.uri, "wt")?.use { out ->
+            out.write(bytes)
+            out.flush()
+        } ?: error("Не удалось записать файл: $relativePath")
+        cleanPath
+    }
+
     fun patchFile(
         treeUri: Uri,
         relativePath: String,
@@ -166,24 +193,66 @@ class SafFileManager(private val context: Context) {
         else matches.joinToString("\n")
     }
 
-    fun computeDiff(oldText: String, newText: String, maxLines: Int = 40): String {
-        val oldLines = oldText.lines()
-        val newLines = newText.lines()
-        val out = mutableListOf<String>()
-        val maxLen = maxOf(oldLines.size, newLines.size)
-        for (i in 0 until maxLen) {
-            val o = oldLines.getOrNull(i)
-            val n = newLines.getOrNull(i)
-            if (o != n) {
-                if (o != null) out.add("- $o")
-                if (n != null) out.add("+ $n")
-            }
-            if (out.size >= maxLines) {
-                out.add("... (показаны первые $maxLines строк изменений)")
-                break
+    fun computeDiffResult(oldText: String, newText: String, maxLines: Int = 40): DiffResult {
+        val oldLines = if (oldText.isEmpty()) emptyList() else oldText.lines()
+        val newLines = if (newText.isEmpty()) emptyList() else newText.lines()
+
+        // LCS-based diff for accurate +added / -removed line counts
+        val m = oldLines.size
+        val n = newLines.size
+        if (m * n > 250_000) {
+            // Fast fallback for huge files
+            val removed = oldLines.size
+            val added = newLines.size
+            val preview = newLines.take(maxLines).joinToString("\n") { "+ $it" }
+            return DiffResult(added, removed, preview)
+        }
+
+        val dp = Array(m + 1) { IntArray(n + 1) }
+        for (i in m - 1 downTo 0) {
+            for (j in n - 1 downTo 0) {
+                dp[i][j] = if (oldLines[i] == newLines[j]) {
+                    dp[i + 1][j + 1] + 1
+                } else {
+                    maxOf(dp[i + 1][j], dp[i][j + 1])
+                }
             }
         }
-        return if (out.isEmpty()) "(без изменений)" else out.joinToString("\n")
+
+        var i = 0
+        var j = 0
+        var added = 0
+        var removed = 0
+        val out = mutableListOf<String>()
+
+        while (i < m && j < n) {
+            when {
+                oldLines[i] == newLines[j] -> { i++; j++ }
+                dp[i + 1][j] >= dp[i][j + 1] -> {
+                    removed++
+                    if (out.size < maxLines) out.add("- ${oldLines[i]}")
+                    i++
+                }
+                else -> {
+                    added++
+                    if (out.size < maxLines) out.add("+ ${newLines[j]}")
+                    j++
+                }
+            }
+        }
+        while (i < m) {
+            removed++
+            if (out.size < maxLines) out.add("- ${oldLines[i]}")
+            i++
+        }
+        while (j < n) {
+            added++
+            if (out.size < maxLines) out.add("+ ${newLines[j]}")
+            j++
+        }
+
+        val preview = if (out.isEmpty()) "(без изменений)" else out.joinToString("\n")
+        return DiffResult(addedLines = added, removedLines = removed, preview = preview)
     }
 
     private fun resolveDocument(root: DocumentFile, relativePath: String): DocumentFile? {

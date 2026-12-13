@@ -5,6 +5,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
+val NeonGreen = Color(0xFF39FF14)
+val NeonRed = Color(0xFFFF3131)
+
 private val DarkIdeColors = darkColorScheme(
     primary = Color(0xFF4F9CFF),
     onPrimary = Color(0xFF001C3B),
