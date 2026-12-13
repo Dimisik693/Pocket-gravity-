@@ -400,12 +400,6 @@ class UniversalLlmClient {
         if (!resp.isSuccessful) {
             val errBody = resp.body?.string().orEmpty()
             val retryHdr = resp.header("Retry-After")?.let { "Retry after ${it}s. " }.orEmpty()
-            if ((resp.code == 403 || resp.code == 401) && provider == LlmProvider.OPENCODE_FREE) {
-                error("OpenCode Free ограничил прямой доступ ($errBody). Вставьте бесплатный ключ Google AI (AIza...) / Groq (gsk_...) в Настройках или запустите zen-proxy в Termux и укажите http://127.0.0.1:8787/v1 в Custom Base URL.")
-            }
-            if (resp.code == 404 && provider == LlmProvider.NVIDIA) {
-                error("NVIDIA 404 (модель '$modelName' не найдена или у аккаунта на build.nvidia.com не включены Public API Endpoints). Попробуйте выбрать в Настройках другую модель или проверьте права ключа на build.nvidia.com.")
-            }
             error("API ошибка ${resp.code}: $retryHdr$errBody")
         }
 
