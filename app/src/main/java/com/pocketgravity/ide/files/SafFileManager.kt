@@ -1,0 +1,207 @@
+package com.pocketgravity.ide.files
+
+import android.content.Context
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import androidx.documentfile.provider.DocumentFile
+import com.pocketgravity.ide.model.FileItem
+import java.io.BufferedReader
+import java.io.InputStreamReader
+
+class SafFileManager(private val context: Context) {
+
+    fun getRootName(treeUri: Uri): String {
+        val root = DocumentFile.fromTreeUri(context, treeUri)
+        return root?.name ?: "Выбранная папка"
+    }
+
+    fun listFiles(
+        treeUri: Uri,
+        relativePath: String = "",
+        recursive: Boolean = false,
+        maxDepth: Int = 3
+    ): Result<List<FileItem>> = runCatching {
+        val root = DocumentFile.fromTreeUri(context, treeUri)
+            ?: error("Нет доступа к корневой папке")
+        val targetDir = if (relativePath.isBlank() || relativePath == ".") {
+            root
+        } else {
+            resolveDocument(root, relativePath)
+                ?: error("Папка не найдена: $relativePath")
+        }
+        if (!targetDir.isDirectory) {
+            error("Указанный путь не является папкой: $relativePath")
+        }
+
+        val items = mutableListOf<FileItem>()
+        collectFiles(targetDir, relativePath.trim('/'), recursive, 0, maxDepth, items)
+        items.sortedWith(compareBy<FileItem> { !it.isDirectory }.thenBy { it.relativePath.lowercase() })
+    }
+
+    private fun collectFiles(
+        dir: DocumentFile,
+        prefix: String,
+        recursive: Boolean,
+        depth: Int,
+        maxDepth: Int,
+        out: MutableList<FileItem>
+    ) {
+        for (child in dir.listFiles()) {
+            val name = child.name ?: continue
+            if (name.startsWith(".git") || name == "build" || name == "node_modules") continue
+            val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+            out.add(
+                FileItem(
+                    name = name,
+                    relativePath = rel,
+                    isDirectory = child.isDirectory,
+                    sizeBytes = if (child.isDirectory) 0L else child.length()
+                )
+            )
+            if (recursive && child.isDirectory && depth < maxDepth) {
+                collectFiles(child, rel, true, depth + 1, maxDepth, out)
+            }
+        }
+    }
+
+    fun readFile(treeUri: Uri, relativePath: String, maxChars: Int = 40_000): Result<String> = runCatching {
+        val root = DocumentFile.fromTreeUri(context, treeUri)
+            ?: error("Нет доступа к папке")
+        val doc = resolveDocument(root, relativePath)
+            ?: error("Файл не найден: $relativePath")
+        if (doc.isDirectory) error("Это папка, а не файл: $relativePath")
+
+        val input = context.contentResolver.openInputStream(doc.uri)
+            ?: error("Не удалось открыть поток чтения: $relativePath")
+        val text = input.use { stream ->
+            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
+        }
+        if (text.length > maxChars) {
+            text.take(maxChars) + "\n... [обрезано, всего символов: ${text.length}]"
+        } else {
+            text
+        }
+    }
+
+    fun writeFile(treeUri: Uri, relativePath: String, content: String): Result<String> = runCatching {
+        val root = DocumentFile.fromTreeUri(context, treeUri)
+            ?: error("Нет доступа к папке")
+        val cleanPath = relativePath.trim().trimStart('/')
+        require(cleanPath.isNotEmpty() && !cleanPath.contains("..")) {
+            "Некорректный путь: $relativePath"
+        }
+
+        val parts = cleanPath.split("/").filter { it.isNotEmpty() }
+        var currentDir = root
+        for (i in 0 until parts.size - 1) {
+            val dirName = parts[i]
+            val existing = currentDir.findFile(dirName)
+            currentDir = when {
+                existing != null && existing.isDirectory -> existing
+                existing == null -> currentDir.createDirectory(dirName)
+                    ?: error("Не удалось создать папку: $dirName")
+                else -> error("Путь конфликтует с файлом: $dirName")
+            }
+        }
+
+        val fileName = parts.last()
+        var targetFile = currentDir.findFile(fileName)
+        if (targetFile == null) {
+            val mime = guessMimeType(fileName)
+            targetFile = currentDir.createFile(mime, fileName)
+                ?: error("Не удалось создать файл: $fileName")
+        }
+
+        context.contentResolver.openOutputStream(targetFile.uri, "wt")?.use { out ->
+            out.write(content.toByteArray(Charsets.UTF_8))
+            out.flush()
+        } ?: error("Не удалось открыть файл для записи: $relativePath")
+
+        "Файл сохранён: $cleanPath (${content.length} симв.)"
+    }
+
+    fun patchFile(
+        treeUri: Uri,
+        relativePath: String,
+        targetText: String,
+        replacementText: String
+    ): Result<String> = runCatching {
+        val current = readFile(treeUri, relativePath, maxChars = 200_000).getOrThrow()
+        if (!current.contains(targetText)) {
+            error("Фрагмент target_text не найден в файле $relativePath")
+        }
+        val updated = current.replaceFirst(targetText, replacementText)
+        writeFile(treeUri, relativePath, updated).getOrThrow()
+        "Патч применён к $relativePath"
+    }
+
+    fun deleteFile(treeUri: Uri, relativePath: String): Result<String> = runCatching {
+        val root = DocumentFile.fromTreeUri(context, treeUri)
+            ?: error("Нет доступа к папке")
+        val doc = resolveDocument(root, relativePath)
+            ?: error("Файл или папка не найдены: $relativePath")
+        if (!doc.delete()) {
+            error("Не удалось удалить: $relativePath")
+        }
+        "Удалено: $relativePath"
+    }
+
+    fun searchInFiles(treeUri: Uri, query: String, maxMatches: Int = 30): Result<String> = runCatching {
+        require(query.isNotBlank()) { "Пустой поисковый запрос" }
+        val allFiles = listFiles(treeUri, "", recursive = true, maxDepth = 4).getOrThrow()
+            .filter { !it.isDirectory && it.sizeBytes < 300_000 }
+
+        val matches = mutableListOf<String>()
+        for (file in allFiles) {
+            if (matches.size >= maxMatches) break
+            val content = readFile(treeUri, file.relativePath, maxChars = 100_000).getOrNull() ?: continue
+            val lines = content.lines()
+            lines.forEachIndexed { idx, line ->
+                if (matches.size < maxMatches && line.contains(query, ignoreCase = true)) {
+                    matches.add("${file.relativePath}:${idx + 1}: ${line.trim().take(120)}")
+                }
+            }
+        }
+        if (matches.isEmpty()) "Совпадений для '$query' не найдено."
+        else matches.joinToString("\n")
+    }
+
+    fun computeDiff(oldText: String, newText: String, maxLines: Int = 40): String {
+        val oldLines = oldText.lines()
+        val newLines = newText.lines()
+        val out = mutableListOf<String>()
+        val maxLen = maxOf(oldLines.size, newLines.size)
+        for (i in 0 until maxLen) {
+            val o = oldLines.getOrNull(i)
+            val n = newLines.getOrNull(i)
+            if (o != n) {
+                if (o != null) out.add("- $o")
+                if (n != null) out.add("+ $n")
+            }
+            if (out.size >= maxLines) {
+                out.add("... (показаны первые $maxLines строк изменений)")
+                break
+            }
+        }
+        return if (out.isEmpty()) "(без изменений)" else out.joinToString("\n")
+    }
+
+    private fun resolveDocument(root: DocumentFile, relativePath: String): DocumentFile? {
+        val parts = relativePath.trim().trim('/').split("/").filter { it.isNotEmpty() }
+        var current: DocumentFile? = root
+        for (part in parts) {
+            if (part == "..") return null
+            current = current?.findFile(part)
+            if (current == null) return null
+        }
+        return current
+    }
+
+    private fun guessMimeType(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext in setOf("kt", "java", "py", "js", "ts", "tsx", "jsx", "md", "txt", "json", "xml", "yml", "yaml", "html", "css", "sh", "gradle", "kts")) {
+            return "text/plain"
+        }
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+}
