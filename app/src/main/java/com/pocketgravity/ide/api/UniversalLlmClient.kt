@@ -220,7 +220,7 @@ class UniversalLlmClient {
 
         if (accId.isBlank() && customUrl.isNotBlank()) {
             Regex("/accounts/([a-fA-F0-9]{16,64})").find(customUrl)?.groupValues?.getOrNull(1)?.let { accId = it }
-            Regex("gateway\.ai\.cloudflare\.com/v1/([^/]+)/([^/]+)").find(customUrl)?.let { m ->
+            Regex("gateway\\.ai\\.cloudflare\\.com/v1/([^/]+)/([^/]+)").find(customUrl)?.let { m ->
                 if (accId.isBlank()) accId = m.groupValues.getOrNull(1).orEmpty()
                 if (gwId.isBlank()) gwId = m.groupValues.getOrNull(2).orEmpty()
             }

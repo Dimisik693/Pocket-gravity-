@@ -51,6 +51,7 @@ import com.pocketgravity.ide.model.ApiKeyTier
 import com.pocketgravity.ide.model.AppSettings
 import com.pocketgravity.ide.model.ChatMessage
 import com.pocketgravity.ide.model.FileItem
+import com.pocketgravity.ide.model.LlmProvider
 import com.pocketgravity.ide.model.MessageRole
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
