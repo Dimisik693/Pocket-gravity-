@@ -28,7 +28,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -60,6 +62,7 @@ fun MainScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var showSplash by remember { mutableStateOf(true) }
+    var showUsageDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         delay(1300)
@@ -82,11 +85,17 @@ fun MainScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("История чатов", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            IconButton(onClick = {
-                                viewModel.startNewChat()
-                                scope.launch { drawerState.close() }
-                            }) {
-                                Icon(Icons.Default.AddComment, contentDescription = "Новый чат", tint = MaterialTheme.colorScheme.primary)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                RotatingLimitRing(onClick = { showUsageDialog = true })
+                                IconButton(onClick = {
+                                    viewModel.startNewChat()
+                                    scope.launch { drawerState.close() }
+                                }) {
+                                    Icon(Icons.Default.AddComment, contentDescription = "Новый чат", tint = MaterialTheme.colorScheme.primary)
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.height(6.dp))
@@ -219,6 +228,7 @@ fun MainScreen(
                         0 -> AgentChatTab(
                             state = state,
                             onSend = { viewModel.sendPrompt(it) },
+                            onStop = { viewModel.stopGeneration() },
                             onApprove = { viewModel.approveChange(it) },
                             onRemoveAttachment = { viewModel.removeAttachment(it) },
                             onAttachFile = onAttachFile,
@@ -249,11 +259,81 @@ fun MainScreen(
             }
         }
 
+        if (showUsageDialog) {
+            AlertDialog(
+                onDismissRequest = { showUsageDialog = false },
+                title = { Text("Использование лимита", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("5-ти часовой = ${state.usageStats.fiveHourPercent}%", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("Недельный лимит = ${state.usageStats.weeklyPercent}%", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("Месячный лимит = ${state.usageStats.monthlyPercent}%", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Запросов: ${state.usageStats.fiveHourCount}/50 • ${state.usageStats.weeklyCount}/500 • ${state.usageStats.monthlyCount}/2000",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showUsageDialog = false }) {
+                        Text("Закрыть")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.resetUsageStats() }) {
+                        Text("Сбросить", color = NeonRed)
+                    }
+                }
+            )
+        }
+
         AnimatedVisibility(
             visible = showSplash,
             exit = fadeOut(animationSpec = tween(450))
         ) {
             AntigravitySplashOverlay()
+        }
+    }
+}
+
+@Composable
+private fun RotatingLimitRing(onClick: () -> Unit) {
+    val infiniteTransition = rememberInfiniteTransition(label = "limit_ring")
+    val angle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ring_angle"
+    )
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(26.dp)) {
+            val strokePx = 3.dp.toPx()
+            rotate(degrees = angle) {
+                drawArc(
+                    brush = Brush.sweepGradient(
+                        colors = listOf(
+                            Color(0xFF4F9CFF),
+                            NeonGreen,
+                            Color(0xFF8B5CF6),
+                            Color(0xFF4F9CFF)
+                        )
+                    ),
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+            }
         }
     }
 }
@@ -370,6 +450,7 @@ private fun ThinkingDotsBubble(statusText: String) {
 private fun AgentChatTab(
     state: MainUiState,
     onSend: (String) -> Unit,
+    onStop: () -> Unit,
     onApprove: (Boolean) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onAttachFile: () -> Unit,
@@ -496,16 +577,22 @@ private fun AgentChatTab(
                 maxLines = 4
             )
             Spacer(modifier = Modifier.width(6.dp))
-            IconButton(
-                onClick = {
-                    if (inputText.isNotBlank()) {
-                        onSend(inputText)
-                        inputText = ""
-                    }
-                },
-                enabled = !state.isRunning && inputText.isNotBlank()
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+            if (state.isRunning) {
+                IconButton(onClick = onStop) {
+                    Icon(Icons.Default.Stop, contentDescription = "Остановить", tint = NeonRed)
+                }
+            } else {
+                IconButton(
+                    onClick = {
+                        if (inputText.isNotBlank()) {
+                            onSend(inputText)
+                            inputText = ""
+                        }
+                    },
+                    enabled = inputText.isNotBlank()
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+                }
             }
         }
     }

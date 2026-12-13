@@ -21,8 +21,12 @@ import com.pocketgravity.ide.model.LlmProvider
 import com.pocketgravity.ide.model.MessageRole
 import com.pocketgravity.ide.model.ModelOption
 import com.pocketgravity.ide.model.PendingApproval
+import com.pocketgravity.ide.model.UsageStats
 import com.pocketgravity.ide.storage.ChatHistoryStore
+import com.pocketgravity.ide.storage.UsageTracker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,7 +55,8 @@ data class MainUiState(
     val jdkStatusText: String = "",
     val fileEditorStatus: String = "",
     val webPreviewUrl: String? = null,
-    val webConsoleLogs: List<String> = emptyList()
+    val webConsoleLogs: List<String> = emptyList(),
+    val usageStats: UsageStats = UsageStats()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -60,13 +65,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val fileManager = SafFileManager(application)
     private val llmClient = UniversalLlmClient()
     private val historyStore = ChatHistoryStore(application)
+    private val usageTracker = UsageTracker(application)
     val jdkManager = JdkManager(fileManager)
     private val orchestrator = AgentOrchestrator(fileManager, llmClient)
+    private var activeJob: Job? = null
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
+        llmClient.onRequestMade = {
+            usageTracker.recordRequest()
+            _uiState.update { it.copy(usageStats = usageTracker.getStats()) }
+        }
         val savedUri = prefs.getString("folder_uri", null)?.let { Uri.parse(it) }
         val savedProvider = runCatching {
             LlmProvider.valueOf(prefs.getString("provider", LlmProvider.OPENCODE_FREE.name)!!)
@@ -94,7 +105,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 messages = initialSession.messages,
                 settings = settings,
                 folderUri = savedUri,
-                availableModels = llmClient.geminiCurated.filter { m -> !m.isPaidOnly }
+                availableModels = llmClient.geminiCurated.filter { m -> !m.isPaidOnly },
+                usageStats = usageTracker.getStats()
             )
         }
         if (savedUri != null) refreshFiles(savedUri)
@@ -342,30 +354,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         _uiState.update { it.copy(isRunning = true, thinkingStatusText = "Думает...", attachments = emptyList()) }
 
-        viewModelScope.launch {
-            orchestrator.runTask(
-                userPrompt = trimmed,
-                attachments = currentAttachments,
-                priorMessages = priorMessages,
-                recentChatsMemory = recentMemory,
-                folderUri = uri,
-                extraFolders = _uiState.value.extraFolders,
-                settings = _uiState.value.settings,
-                onStatusText = { status -> _uiState.update { it.copy(thinkingStatusText = status) } },
-                onMessage = { msg -> appendMessage(msg) },
-                onUpdateMessage = { id, transform ->
-                    _uiState.update { state ->
-                        val updatedMsgs = state.messages.map { if (it.id == id) transform(it) else it }
-                        state.copy(messages = updatedMsgs)
-                    }
-                    persistActiveSession()
-                },
-                onPendingApproval = { pending -> _uiState.update { it.copy(pendingApproval = pending) } },
-                onFilesChanged = { refreshFiles(uri) }
-            )
-            _uiState.update { it.copy(isRunning = false, thinkingStatusText = "") }
-            persistActiveSession()
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
+            try {
+                orchestrator.runTask(
+                    userPrompt = trimmed,
+                    attachments = currentAttachments,
+                    priorMessages = priorMessages,
+                    recentChatsMemory = recentMemory,
+                    folderUri = uri,
+                    extraFolders = _uiState.value.extraFolders,
+                    settings = _uiState.value.settings,
+                    onStatusText = { status -> _uiState.update { it.copy(thinkingStatusText = status) } },
+                    onMessage = { msg -> appendMessage(msg) },
+                    onUpdateMessage = { id, transform ->
+                        _uiState.update { state ->
+                            val updatedMsgs = state.messages.map { if (it.id == id) transform(it) else it }
+                            state.copy(messages = updatedMsgs)
+                        }
+                        persistActiveSession()
+                    },
+                    onPendingApproval = { pending -> _uiState.update { it.copy(pendingApproval = pending) } },
+                    onFilesChanged = { refreshFiles(uri) }
+                )
+            } catch (_: CancellationException) {
+                appendMessage(ChatMessage(role = MessageRole.ASSISTANT, text = "Запрос остановлен пользователем."))
+            } finally {
+                _uiState.update { it.copy(isRunning = false, thinkingStatusText = "") }
+                persistActiveSession()
+            }
         }
+    }
+
+    fun stopGeneration() {
+        activeJob?.cancel()
+        activeJob = null
+        _uiState.update { it.copy(isRunning = false, thinkingStatusText = "") }
+    }
+
+    fun resetUsageStats() {
+        usageTracker.reset()
+        _uiState.update { it.copy(usageStats = usageTracker.getStats()) }
     }
 
     fun approveChange(approved: Boolean) {

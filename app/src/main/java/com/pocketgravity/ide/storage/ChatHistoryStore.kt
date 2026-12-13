@@ -114,3 +114,67 @@ class ChatHistoryStore(private val context: Context) {
         return sb.toString()
     }
 }
+
+class UsageTracker(context: Context) {
+    private val prefs = context.getSharedPreferences("pocket_gravity_usage_v1", Context.MODE_PRIVATE)
+
+    companion object {
+        private const val KEY_TIMESTAMPS = "request_timestamps"
+        private const val FIVE_HOURS_MS = 5L * 3600L * 1000L
+        private const val WEEK_MS = 7L * 24L * 3600L * 1000L
+        private const val MONTH_MS = 30L * 24L * 3600L * 1000L
+
+        private const val FIVE_HOUR_LIMIT = 50
+        private const val WEEKLY_LIMIT = 500
+        private const val MONTHLY_LIMIT = 2000
+    }
+
+    @Synchronized
+    fun recordRequest() {
+        val now = System.currentTimeMillis()
+        val list = loadTimestamps(now).toMutableList()
+        list.add(now)
+        saveTimestamps(list)
+    }
+
+    @Synchronized
+    fun getStats(): com.pocketgravity.ide.model.UsageStats {
+        val now = System.currentTimeMillis()
+        val list = loadTimestamps(now)
+        val c5h = list.count { now - it <= FIVE_HOURS_MS }
+        val c7d = list.count { now - it <= WEEK_MS }
+        val c30d = list.count { now - it <= MONTH_MS }
+        return com.pocketgravity.ide.model.UsageStats(
+            fiveHourCount = c5h,
+            weeklyCount = c7d,
+            monthlyCount = c30d,
+            fiveHourPercent = ((c5h * 100) / FIVE_HOUR_LIMIT).coerceIn(0, 100),
+            weeklyPercent = ((c7d * 100) / WEEKLY_LIMIT).coerceIn(0, 100),
+            monthlyPercent = ((c30d * 100) / MONTHLY_LIMIT).coerceIn(0, 100)
+        )
+    }
+
+    @Synchronized
+    fun reset() {
+        prefs.edit().remove(KEY_TIMESTAMPS).apply()
+    }
+
+    private fun loadTimestamps(now: Long): List<Long> {
+        val raw = prefs.getString(KEY_TIMESTAMPS, "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<Long>()
+            for (i in 0 until arr.length()) {
+                val ts = arr.optLong(i, 0L)
+                if (ts > 0L && now - ts <= MONTH_MS) out.add(ts)
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveTimestamps(list: List<Long>) {
+        val arr = JSONArray()
+        list.takeLast(3000).forEach { arr.put(it) }
+        prefs.edit().putString(KEY_TIMESTAMPS, arr.toString()).apply()
+    }
+}

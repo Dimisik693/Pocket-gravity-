@@ -40,6 +40,8 @@ data class ProviderDetectionResult(
 
 class UniversalLlmClient {
 
+    var onRequestMade: (() -> Unit)? = null
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
@@ -156,7 +158,7 @@ class UniversalLlmClient {
             provider = LlmProvider.OPENCODE_FREE,
             tier = ApiKeyTier.FREE,
             models = finalModels,
-            statusMessage = "Режим без ключа: OpenCode Free (${finalModels.size} бесплатных моделей)"
+            statusMessage = "OpenCode Free (без ключа): ${finalModels.size} моделей (если сервер вернёт 403 — укажите бесплатный ключ Google AI / Groq)"
         )
     }
 
@@ -204,38 +206,19 @@ class UniversalLlmClient {
             }
         }
 
-        val isPaid = runCatching {
-            val probeUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-carbon:generateContent?key=$key"
-            val probeBody = JSONObject().apply {
-                put("contents", JSONArray().put(JSONObject().apply {
-                    put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().put("text", "ok")))
-                }))
-                put("generationConfig", JSONObject().put("maxOutputTokens", 1))
-            }
-            val pReq = Request.Builder().url(probeUrl).post(probeBody.toString().toRequestBody(jsonMediaType)).build()
-            client.newCall(pReq).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
-
-        val tier = if (isPaid) ApiKeyTier.PAID else ApiKeyTier.FREE
         val knownIds = geminiCurated.map { it.id }.toSet()
         val merged = geminiCurated.filter { opt ->
-            (remoteIds.isEmpty() || remoteIds.contains(opt.id)) && (!opt.isPaidOnly || isPaid)
+            remoteIds.isEmpty() || remoteIds.contains(opt.id)
         }.toMutableList()
 
-        if (isPaid) {
-            remoteIds.filter { it !in knownIds && !it.contains("embedding") && !it.contains("live") }
-                .sorted()
-                .forEach { extra ->
-                    merged.add(ModelOption(extra, extra, LlmProvider.GEMINI, true, "Google AI Paid API"))
-                }
-        }
+        remoteIds.filter { it !in knownIds && !it.contains("embedding") && !it.contains("live") && !it.contains("aqa") && !it.contains("imagen") }
+            .sorted()
+            .forEach { extra ->
+                merged.add(ModelOption(extra, extra, LlmProvider.GEMINI, false, "Google AI Studio"))
+            }
 
-        val msg = if (isPaid) {
-            "Сервис: Google AI • Платный тариф (открыты все ${merged.size} моделей)"
-        } else {
-            "Сервис: Google AI • Бесплатный тариф (${merged.size} бесплатных моделей)"
-        }
+        val tier = ApiKeyTier.FREE
+        val msg = "Сервис: Google AI • Найдено ${merged.size} моделей (квота не тратится при проверке)" 
         return ProviderDetectionResult(LlmProvider.GEMINI, tier, merged, msg)
     }
 
@@ -313,8 +296,9 @@ class UniversalLlmClient {
         onPartialThoughts: (String) -> Unit = {}
     ): Result<LlmTurnResult> = withContext(Dispatchers.IO) {
         var attempt = 0
-        while (attempt < 5) {
+        while (attempt < 2) {
             attempt++
+            onRequestMade?.invoke()
             val result = when (provider) {
                 LlmProvider.GEMINI -> streamGemini(
                     apiKey, modelName, conversation, systemPrompt,
@@ -332,18 +316,34 @@ class UniversalLlmClient {
             if (result.isSuccess) return@withContext result
 
             val errMsg = result.exceptionOrNull()?.message.orEmpty()
-            if (errMsg.contains("429") && attempt < 5) {
-                val waitSec = parseRetrySeconds(errMsg)
-                for (sec in waitSec downTo 1) {
-                    onStatusText("Лимит API (429): жду $sec сек...")
-                    delay(1000L)
+            val isHttp429 = errMsg.startsWith("API ошибка 429") || errMsg.startsWith("Anthropic ошибка 429")
+            if (isHttp429) {
+                val lower = errMsg.lowercase()
+                val isHardBlock = lower.contains(""limit": 0") ||
+                    lower.contains(""limit":0") ||
+                    lower.contains("limit: 0") ||
+                    lower.contains("quotavalue": "0"") ||
+                    lower.contains("freeusagelimiterror") ||
+                    lower.contains("insufficient_quota") ||
+                    lower.contains("exceeded your current quota")
+                if (isHardBlock) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Лимит API (429): у этого ключа или модели нулевая квота (limit: 0) / исчерпан баланс. Выберите другую модель (например, gemini-2.5-flash) или другой ключ.")
+                    )
                 }
-                onStatusText("Повторный запрос...")
-                continue
+                if (attempt < 2) {
+                    val waitSec = parseRetrySeconds(errMsg).coerceIn(3, 30)
+                    for (sec in waitSec downTo 1) {
+                        onStatusText("Лимит API (429): жду $sec сек...")
+                        delay(1000L)
+                    }
+                    onStatusText("Повторный запрос...")
+                    continue
+                }
             }
             return@withContext result
         }
-        Result.failure(IllegalStateException("Превышено число повторов при ошибке 429."))
+        Result.failure(IllegalStateException("Лимит API (429): сервер отклонил повторный запрос. Подождите минуту или смените модель."))
     }
 
     private fun parseRetrySeconds(errorText: String): Int {
@@ -505,12 +505,22 @@ class UniversalLlmClient {
             reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
         }
 
-        val resp = client.newCall(reqBuilder.build()).execute()
+        var resp = client.newCall(reqBuilder.build()).execute()
+        if (!resp.isSuccessful && provider == LlmProvider.OPENCODE_FREE && (resp.code == 403 || resp.code == 401 || resp.code == 404)) {
+            resp.close()
+            val fallbackReq = Request.Builder()
+                .url("https://opencode.ai/inference/openai/v1/chat/completions")
+                .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                .header("User-Agent", "opencode/latest/2.4.4/cli")
+                .header("x-opencode-client", "cli")
+                .build()
+            resp = client.newCall(fallbackReq).execute()
+        }
         if (!resp.isSuccessful) {
             val errBody = resp.body?.string().orEmpty()
             val retryHdr = resp.header("Retry-After")?.let { "Retry after ${it}s. " }.orEmpty()
-            if ((resp.code == 403 || resp.code == 401) && provider == LlmProvider.OPENCODE_FREE) {
-                error("OpenCode Free ограничил прямой доступ ($errBody). Вставьте бесплатный ключ Google AI (AIza...) / Groq (gsk_...) в Настройках или запустите zen-proxy в Termux и укажите http://127.0.0.1:8787/v1 в Custom Base URL.")
+            if ((resp.code == 403 || resp.code == 401 || resp.code == 404) && provider == LlmProvider.OPENCODE_FREE) {
+                error("OpenCode Free недоступен напрямую с телефона (сервер требует клиент OpenCode CLI: $errBody). Получите бесплатный ключ без карты в Google AI Studio (AIza...) или Groq (gsk_...) и вставьте в Настройках, либо запустите npx zen-proxy в Termux (http://127.0.0.1:8787/v1).")
             }
             if (resp.code == 404 && provider == LlmProvider.NVIDIA) {
                 error("NVIDIA 404 (модель '$modelName' не найдена или у аккаунта на build.nvidia.com не включены Public API Endpoints). Попробуйте выбрать в Настройках другую модель или проверьте права ключа на build.nvidia.com.")

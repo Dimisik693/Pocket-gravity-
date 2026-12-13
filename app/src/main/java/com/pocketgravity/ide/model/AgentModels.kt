@@ -116,3 +116,12 @@ data class DiffResult(
     val removedLines: Int,
     val preview: String
 )
+
+data class UsageStats(
+    val fiveHourCount: Int = 0,
+    val weeklyCount: Int = 0,
+    val monthlyCount: Int = 0,
+    val fiveHourPercent: Int = 0,
+    val weeklyPercent: Int = 0,
+    val monthlyPercent: Int = 0
+)
