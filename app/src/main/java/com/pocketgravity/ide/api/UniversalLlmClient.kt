@@ -319,10 +319,8 @@ class UniversalLlmClient {
             val isHttp429 = errMsg.startsWith("API ошибка 429") || errMsg.startsWith("Anthropic ошибка 429")
             if (isHttp429) {
                 val lower = errMsg.lowercase()
-                val isHardBlock = lower.contains(""limit": 0") ||
-                    lower.contains(""limit":0") ||
-                    lower.contains("limit: 0") ||
-                    lower.contains("quotavalue": "0"") ||
+                val isHardBlock = Regex("limit[^0-9]{1,4}0").containsMatchIn(lower) ||
+                    Regex("quotavalue[^0-9]{1,5}0").containsMatchIn(lower) ||
                     lower.contains("freeusagelimiterror") ||
                     lower.contains("insufficient_quota") ||
                     lower.contains("exceeded your current quota")
