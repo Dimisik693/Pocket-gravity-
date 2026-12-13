@@ -154,7 +154,7 @@ class AgentOrchestrator(
                         onUpdateMessage(streamMsg.id) { it.copy(text = partial) }
                     }
                 }
-            ).also { r -> r.exceptionOrNull()?.let { summaries.add("Ошибка агента: ${it.message}") } }.getOrNull() ?: break
+            ).getOrElse { err ->
                 onStatusText("")
                 onMessage(ChatMessage(role = MessageRole.ERROR, text = err.message ?: "Ошибка API"))
                 return
@@ -356,7 +356,9 @@ class AgentOrchestrator(
                 includeTools = true,
                 includeThoughts = settings.showThoughts,
                 onStatusText = onStatusText
-            ).also { r -> r.exceptionOrNull()?.let { summaries.add("Ошибка агента: ${it.message}") } }.getOrNull() ?: break
+            ).also { r ->
+                r.exceptionOrNull()?.let { err -> summaries.add("Ошибка агента: ${err.message}") }
+            }.getOrNull() ?: break
 
             if (!res.thoughts.isNullOrBlank()) allThoughts.appendLine(res.thoughts)
             if (!res.text.isNullOrBlank()) summaries.add(res.text)
