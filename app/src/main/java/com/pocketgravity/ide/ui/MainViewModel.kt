@@ -53,7 +53,7 @@ data class MainUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val prefs = application.getSharedPreferences("pocket_gravity_prefs_v3", Context.MODE_PRIVATE)
+    private val prefs = application.getSharedPreferences("pocket_gravity_prefs_v4", Context.MODE_PRIVATE)
     private val fileManager = SafFileManager(application)
     private val llmClient = UniversalLlmClient()
     private val historyStore = ChatHistoryStore(application)
@@ -66,14 +66,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         val savedUri = prefs.getString("folder_uri", null)?.let { Uri.parse(it) }
         val savedProvider = runCatching {
-            LlmProvider.valueOf(prefs.getString("provider", LlmProvider.GEMINI.name)!!)
+            LlmProvider.valueOf(prefs.getString("provider", LlmProvider.NVIDIA.name)!!)
         }.getOrDefault(LlmProvider.GEMINI)
 
         val settings = AppSettings(
-            apiKey = prefs.getString("api_key", "").orEmpty(),
+            apiKey = prefs.getString("api_key", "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").orEmpty(),
             provider = savedProvider,
             customBaseUrl = prefs.getString("custom_base_url", "").orEmpty(),
-            modelName = prefs.getString("model_name", "gemini-4-hydrogen") ?: "gemini-4-hydrogen",
+            modelName = prefs.getString("model_name", "meta/llama-3.3-70b-instruct") ?: "meta/llama-3.3-70b-instruct",
             autoApproveWrites = prefs.getBoolean("auto_approve", true),
             showThoughts = prefs.getBoolean("show_thoughts", true),
             maxSteps = prefs.getInt("max_steps", 15),

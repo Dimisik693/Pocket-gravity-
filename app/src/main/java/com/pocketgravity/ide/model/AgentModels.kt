@@ -67,6 +67,7 @@ data class FileItem(
 )
 
 enum class LlmProvider(val displayName: String) {
+    NVIDIA("NVIDIA NIM"),
     GEMINI("Google AI (Gemini)"),
     OPENAI("OpenAI"),
     ANTHROPIC("Anthropic (Claude)"),
@@ -92,10 +93,10 @@ enum class ApiKeyTier {
 }
 
 data class AppSettings(
-    val apiKey: String = "",
-    val provider: LlmProvider = LlmProvider.GEMINI,
+    val apiKey: String = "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",
+    val provider: LlmProvider = LlmProvider.NVIDIA,
     val customBaseUrl: String = "",
-    val modelName: String = "gemini-4-hydrogen",
+    val modelName: String = "meta/llama-3.3-70b-instruct",
     val autoApproveWrites: Boolean = true,
     val showThoughts: Boolean = true,
     val maxSteps: Int = 15,

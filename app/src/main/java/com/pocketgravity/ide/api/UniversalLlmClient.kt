@@ -77,6 +77,7 @@ class UniversalLlmClient {
             }
 
             val guessedProvider = when {
+                key.startsWith("nvapi-") -> LlmProvider.NVIDIA
                 key.startsWith("AIza") -> LlmProvider.GEMINI
                 key.startsWith("sk-ant-") -> LlmProvider.ANTHROPIC
                 key.startsWith("gsk_") -> LlmProvider.GROQ
@@ -86,6 +87,10 @@ class UniversalLlmClient {
             }
 
             when (guessedProvider) {
+                LlmProvider.NVIDIA -> {
+                    val models = fetchOpenAiCompatibleModels("https://integrate.api.nvidia.com/v1", key, LlmProvider.NVIDIA)
+                    ProviderDetectionResult(LlmProvider.NVIDIA, ApiKeyTier.FREE, models, "Сервис: NVIDIA NIM • моделей: ${models.size}")
+                }
                 LlmProvider.GEMINI -> detectGeminiModels(key)
                 LlmProvider.ANTHROPIC -> detectAnthropicModels(key)
                 LlmProvider.GROQ -> {
@@ -411,6 +416,7 @@ class UniversalLlmClient {
         onPartialThoughts: (String) -> Unit
     ): Result<LlmTurnResult> = runCatching {
         val baseUrl = when (provider) {
+            LlmProvider.NVIDIA -> "https://integrate.api.nvidia.com/v1"
             LlmProvider.GROQ -> "https://api.groq.com/openai/v1"
             LlmProvider.OPENROUTER -> "https://openrouter.ai/api/v1"
             LlmProvider.DEEPSEEK -> "https://api.deepseek.com/v1"

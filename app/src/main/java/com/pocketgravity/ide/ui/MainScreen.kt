@@ -893,7 +893,7 @@ private fun SettingsTab(
         OutlinedTextField(
             value = apiKey,
             onValueChange = { apiKey = it; savedBanner = false },
-            label = { Text("API Key (Gemini / OpenAI / Claude / Groq / OpenRouter)") },
+            label = { Text("API Key (NVIDIA / Gemini / OpenAI / Claude / Groq / OpenRouter)") },
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
