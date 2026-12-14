@@ -63,11 +63,27 @@ class AgentOrchestrator(
     private fun isRateLimit429(errMsg: String): Boolean {
         val lower = errMsg.lowercase()
         return lower.contains("429") ||
+            lower.contains("503") ||
+            lower.contains("403") ||
             lower.contains("лимит") ||
             lower.contains("rate limit") ||
             lower.contains("rate_limit") ||
             lower.contains("too many requests") ||
-            lower.contains("quota")
+            lower.contains("quota") ||
+            lower.contains("service unavailable") ||
+            lower.contains("overloaded") ||
+            lower.contains("forbidden") ||
+            lower.contains("permission_denied") ||
+            lower.contains("недоступен напрямую")
+    }
+
+    private fun errorCodeLabel(errMsg: String): String {
+        val lower = errMsg.lowercase()
+        return when {
+            lower.contains("503") || lower.contains("service unavailable") || lower.contains("overloaded") -> "Ошибка 503"
+            lower.contains("403") || lower.contains("forbidden") || lower.contains("недоступен напрямую") -> "Ошибка 403"
+            else -> "Лимит 429"
+        }
     }
 
     private fun buildAssistantMessageForProvider(provider: LlmProvider, turn: LlmTurnResult): JSONObject {
@@ -272,7 +288,7 @@ class AgentOrchestrator(
                     for ((idx, alt) in remainingFallbacks.withIndex()) {
                         val altSig = profileSignature(alt.provider, alt.apiKey, alt.customBaseUrl, alt.cloudflareAccountId, alt.cloudflareGatewayId, alt.modelName)
                         exhaustedSignatures.add(altSig)
-                        onStatusText("Ошибка 429 — сразу переключаюсь на «${alt.name}»...")
+                        onStatusText("${errorCodeLabel(errMsg)} — сразу переключаюсь на «${alt.name}»...")
 
                         val altSettings = activeSettings.copy(
                             apiKey = alt.apiKey,
@@ -330,7 +346,7 @@ class AgentOrchestrator(
                             onMessage(
                                 ChatMessage(
                                     role = MessageRole.ASSISTANT,
-                                    text = "⚡ Лимит 429 — сразу переключено на «${alt.name}» (${alt.modelName}), продолжаю задачу."
+                                    text = "⚡ ${errorCodeLabel(errMsg)} — сразу переключено на «${alt.name}» (${alt.modelName}), продолжаю задачу."
                                 )
                             )
                             break
@@ -429,7 +445,8 @@ class AgentOrchestrator(
         )
         if (res.isFailure && autoFallback429 && isRateLimit429(res.exceptionOrNull()?.message.orEmpty())) {
             for ((idx, alt) in alts.withIndex()) {
-                onStatusText("Ошибка 429 в Арене — переключаюсь на «${alt.name}»...")
+                val errCode = errorCodeLabel(res.exceptionOrNull()?.message.orEmpty())
+                onStatusText("$errCode в Арене — переключаюсь на «${alt.name}»...")
                 val altSettings = active.copy(
                     apiKey = alt.apiKey,
                     provider = alt.provider,
@@ -668,7 +685,8 @@ class AgentOrchestrator(
                 for ((idx, alt) in alts.withIndex()) {
                     val altSig = profileSignature(alt.provider, alt.apiKey, alt.customBaseUrl, alt.cloudflareAccountId, alt.cloudflareGatewayId, alt.modelName)
                     exhausted.add(altSig)
-                    onStatusText("429 — переключаюсь на «${alt.name}»...")
+                    val errCode = errorCodeLabel(resAttempt.exceptionOrNull()?.message.orEmpty())
+                    onStatusText("$errCode — переключаюсь на «${alt.name}»...")
                     val altSettings = activeSettings.copy(
                         apiKey = alt.apiKey,
                         provider = alt.provider,

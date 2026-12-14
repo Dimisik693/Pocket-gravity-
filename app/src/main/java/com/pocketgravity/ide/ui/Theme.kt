@@ -1,33 +1,38 @@
 package com.pocketgravity.ide.ui
 
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val NeonGreen = Color(0xFF39FF14)
-val NeonRed = Color(0xFFFF3131)
+val NeonGreen = Color(0xFF16A34A)
+val NeonRed = Color(0xFFDC2626)
+val HairlineBorder = Color(0xFFE5E7EB)
+val MutedText = Color(0xFF6B7280)
+val SubtleSurface = Color(0xFFF7F8FA)
 
-private val DarkIdeColors = darkColorScheme(
-    primary = Color(0xFF4F9CFF),
-    onPrimary = Color(0xFF001C3B),
-    primaryContainer = Color(0xFF192967),
-    onPrimaryContainer = Color(0xFFDCF1FF),
-    secondary = Color(0xFF6DD58C),
-    background = Color(0xFF0D1117),
-    surface = Color(0xFF161B22),
-    surfaceVariant = Color(0xFF21262D),
-    onBackground = Color(0xFFE6EDF3),
-    onSurface = Color(0xFFE6EDF3),
-    onSurfaceVariant = Color(0xFF8B949E),
-    outline = Color(0xFF30363D),
-    error = Color(0xFFF85149)
+private val LightMinimalColors = lightColorScheme(
+    primary = Color(0xFF111827),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFF3F4F6),
+    onPrimaryContainer = Color(0xFF111827),
+    secondary = Color(0xFF2563EB),
+    onSecondary = Color(0xFFFFFFFF),
+    background = Color(0xFFFFFFFF),
+    surface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFFF5F6F8),
+    onBackground = Color(0xFF111827),
+    onSurface = Color(0xFF111827),
+    onSurfaceVariant = Color(0xFF6B7280),
+    outline = Color(0xFFE5E7EB),
+    error = Color(0xFFDC2626),
+    onError = Color(0xFFFFFFFF)
 )
 
 @Composable
 fun PocketGravityTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = DarkIdeColors,
+        colorScheme = LightMinimalColors,
         content = content
     )
 }

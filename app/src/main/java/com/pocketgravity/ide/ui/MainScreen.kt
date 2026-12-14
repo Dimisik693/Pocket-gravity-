@@ -3,6 +3,7 @@ package com.pocketgravity.ide.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -28,6 +30,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -85,7 +88,7 @@ fun MainScreen(
             drawerContent = {
                 ModalDrawerSheet(
                     modifier = Modifier.width(300.dp),
-                    drawerContainerColor = Color(0xFF11161E)
+                    drawerContainerColor = Color.White
                 ) {
                     Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
                         Row(
@@ -170,7 +173,9 @@ fun MainScreen(
         ) {
             Scaffold(
                 topBar = {
+                    Column {
                     TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
                         navigationIcon = {
                             IconButton(onClick = { scope.launch { drawerState.open() } }) {
                                 Icon(Icons.Default.Menu, contentDescription = "История чатов")
@@ -198,9 +203,13 @@ fun MainScreen(
                             }
                         }
                     )
+                    HorizontalDivider(color = HairlineBorder)
+                    }
                 },
                 bottomBar = {
-                    NavigationBar {
+                    Column {
+                    HorizontalDivider(color = HairlineBorder)
+                    NavigationBar(containerColor = Color.White) {
                         NavigationBarItem(
                             selected = selectedTab == 0,
                             onClick = { selectedTab = 0 },
@@ -226,6 +235,7 @@ fun MainScreen(
                             label = { Text("Настройки") }
                         )
                     }
+                    }
                 }
             ) { padding ->
                 Box(
@@ -244,7 +254,10 @@ fun MainScreen(
                             onAttachFile = onAttachFile,
                             onAttachImage = onAttachImage,
                             onAttachVideo = onAttachVideo,
-                            onAddExtraFolder = onPickExtraFolder
+                            onAddExtraFolder = onPickExtraFolder,
+                            onSelectModel = { modelId -> viewModel.updateSettings(state.settings.copy(modelName = modelId)) },
+                            onToggleAutoApprove = { enabled -> viewModel.updateSettings(state.settings.copy(autoApproveWrites = enabled)) },
+                            onNewChat = { viewModel.startNewChat() }
                         )
                         1 -> FilesTab(
                             state = state,
@@ -339,10 +352,10 @@ private fun RotatingLimitRing(onClick: () -> Unit) {
                 drawArc(
                     brush = Brush.sweepGradient(
                         colors = listOf(
-                            Color(0xFF4F9CFF),
+                            Color(0xFF6B7280),
                             NeonGreen,
                             Color(0xFF8B5CF6),
-                            Color(0xFF4F9CFF)
+                            Color(0xFF6B7280)
                         )
                     ),
                     startAngle = 0f,
@@ -384,7 +397,7 @@ private fun AntigravitySplashOverlay() {
                 val w = size.width
                 val h = size.height
                 drawCircle(
-                    color = Color(0xFF4F9CFF).copy(alpha = 0.28f),
+                    color = Color(0xFF6B7280).copy(alpha = 0.28f),
                     radius = w * 0.48f,
                     style = Stroke(width = 4f)
                 )
@@ -397,7 +410,7 @@ private fun AntigravitySplashOverlay() {
                     lineTo(w * 0.20f, h * 0.78f)
                     close()
                 }
-                drawPath(triangle, color = Color(0xFF4F9CFF))
+                drawPath(triangle, color = Color(0xFF6B7280))
                 drawCircle(
                     color = NeonGreen,
                     radius = 7f,
@@ -409,12 +422,12 @@ private fun AntigravitySplashOverlay() {
                 text = "PocketGravity",
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFFE6EDF3)
+                color = Color(0xFF111827)
             )
             Text(
                 text = "Autonomous Mobile AI IDE",
                 fontSize = 12.sp,
-                color = Color(0xFF4F9CFF)
+                color = Color(0xFF6B7280)
             )
         }
     }
@@ -474,61 +487,236 @@ private fun AgentChatTab(
     onAttachFile: () -> Unit,
     onAttachImage: () -> Unit,
     onAttachVideo: () -> Unit,
-    onAddExtraFolder: () -> Unit
+    onAddExtraFolder: () -> Unit,
+    onSelectModel: (String) -> Unit,
+    onToggleAutoApprove: (Boolean) -> Unit,
+    onNewChat: () -> Unit
 ) {
     var inputText by remember { mutableStateOf("") }
     var plusMenuExpanded by remember { mutableStateOf(false) }
+    var modelMenuExpanded by remember { mutableStateOf(false) }
+    var modeMenuExpanded by remember { mutableStateOf(false) }
+    var headerMenuExpanded by remember { mutableStateOf(false) }
+    var subTab by remember { mutableIntStateOf(0) } // 0 = Session, 1 = Changes
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    val showScrollDown by remember {
+        derivedStateOf { listState.canScrollForward }
+    }
+
+    val activeTitle = remember(state.sessions, state.activeSessionId) {
+        state.sessions.firstOrNull { it.id == state.activeSessionId }?.title ?: "Новый чат"
+    }
+    val fileChanges = remember(state.messages) {
+        state.messages.filter { it.role == MessageRole.FILE_CHANGE }
+    }
 
     LaunchedEffect(state.messages.size, state.isRunning) {
-        if (state.messages.isNotEmpty()) {
+        if (state.messages.isNotEmpty() && subTab == 0) {
             runCatching { listState.scrollToItem(state.messages.size - 1) }
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (state.messages.isEmpty()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+    ) {
+        // Top Segmented Tabs: Session | Changes
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SubtleSurface)
+        ) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .padding(24.dp),
+                    .background(if (subTab == 0) Color.White else SubtleSurface)
+                    .clickable { subTab = 0 }
+                    .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Свайпните слева направо для истории чатов.\nНажмите «+» слева от поля ввода, чтобы прикрепить файл, фото, видео или ещё одну папку.\nКоманда /agent запускает Арену из 2–15 агентов.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp
+                    text = "Session",
+                    fontSize = 14.sp,
+                    fontWeight = if (subTab == 0) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (subTab == 0) Color(0xFF111827) else MutedText
                 )
             }
-        } else {
-            LazyColumn(
-                state = listState,
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(44.dp)
+                    .background(HairlineBorder)
+            )
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 12.dp)
+                    .background(if (subTab == 1) Color.White else SubtleSurface)
+                    .clickable { subTab = 1 }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
             ) {
-                itemsIndexed(state.messages, key = { idx, m -> "${m.id}_$idx" }) { _, msg ->
-                    ChatBubble(msg = msg, onApprove = onApprove, onRevert = { onRevertChange(msg.id) })
-                }
+                Text(
+                    text = if (fileChanges.isEmpty()) "Changes" else "Changes (${fileChanges.size})",
+                    fontSize = 14.sp,
+                    fontWeight = if (subTab == 1) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (subTab == 1) Color(0xFF111827) else MutedText
+                )
+            }
+        }
+        HorizontalDivider(color = HairlineBorder)
+
+        // Session Title Header Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = activeTitle,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFF111827),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (state.isRunning) {
-                    item {
-                        ThinkingDotsBubble(statusText = state.thinkingStatusText)
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MutedText
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { headerMenuExpanded = true },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.MoreHoriz,
+                            contentDescription = "Меню сессии",
+                            tint = MutedText
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = headerMenuExpanded,
+                        onDismissRequest = { headerMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Новый чат") },
+                            onClick = { headerMenuExpanded = false; onNewChat() }
+                        )
+                        if (state.isRunning) {
+                            DropdownMenuItem(
+                                text = { Text("Остановить задачу") },
+                                onClick = { headerMenuExpanded = false; onStop() }
+                            )
+                        }
                     }
                 }
             }
         }
 
+        // Main Content Area
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (subTab == 0) {
+                if (state.messages.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Свайпните слева направо для истории чатов.\nИспользуйте @ для файлов или /agent для Арены из нескольких агентов.",
+                            color = MutedText,
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 56.dp)
+                    ) {
+                        itemsIndexed(state.messages, key = { idx, m -> "${m.id}_$idx" }) { _, msg ->
+                            ChatBubble(msg = msg, onApprove = onApprove, onRevert = { onRevertChange(msg.id) })
+                        }
+                        if (state.isRunning) {
+                            item {
+                                ThinkingDotsBubble(statusText = state.thinkingStatusText)
+                            }
+                        }
+                    }
+                }
+
+                if (showScrollDown && state.messages.isNotEmpty()) {
+                    Surface(
+                        onClick = {
+                            scope.launch {
+                                runCatching { listState.animateScrollToItem(state.messages.lastIndex) }
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.ArrowDownward,
+                            contentDescription = "Вниз",
+                            tint = Color(0xFF374151),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).size(16.dp)
+                        )
+                    }
+                }
+            } else {
+                // Changes Tab
+                if (fileChanges.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Изменений файлов в этой сессии пока нет.", color = MutedText, fontSize = 14.sp)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        itemsIndexed(fileChanges, key = { idx, m -> "chg_${m.id}_$idx" }) { _, msg ->
+                            ChatBubble(msg = msg, onApprove = onApprove, onRevert = { onRevertChange(msg.id) })
+                        }
+                    }
+                }
+            }
+        }
+
+        // Attachments / Extra Folders Bar
         if (state.attachments.isNotEmpty() || state.extraFolders.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 state.extraFolders.forEach { folder ->
@@ -549,6 +737,7 @@ private fun AgentChatTab(
             }
         }
 
+        // @ File Autocomplete
         val atTokenMatch = remember(inputText) {
             Regex("(?:^|\\s)@([A-Za-z0-9_./-]*)$").find(inputText)
         }
@@ -560,9 +749,12 @@ private fun AgentChatTab(
 
         if (atSuggestions.isNotEmpty()) {
             Surface(
-                color = Color(0xFF151C26),
-                tonalElevation = 4.dp,
-                modifier = Modifier.fillMaxWidth()
+                color = SubtleSurface,
+                border = BorderStroke(1.dp, HairlineBorder),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
                     atSuggestions.forEach { file ->
@@ -577,7 +769,7 @@ private fun AgentChatTab(
                                 .padding(vertical = 6.dp, horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(14.dp), tint = MutedText)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(file.relativePath, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -586,67 +778,189 @@ private fun AgentChatTab(
             }
         }
 
-        Row(
+        // Bottom Composer Card (matching screenshot)
+        Surface(
+            color = Color.White,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, HairlineBorder),
+            shadowElevation = 2.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            Box {
-                IconButton(onClick = { plusMenuExpanded = true }) {
-                    Icon(Icons.Default.AddCircleOutline, contentDescription = "Прикрепить", tint = MaterialTheme.colorScheme.primary)
-                }
-                DropdownMenu(
-                    expanded = plusMenuExpanded,
-                    onDismissRequest = { plusMenuExpanded = false }
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 38.dp, max = 110.dp)
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Прикрепить файл") },
-                        leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
-                        onClick = { plusMenuExpanded = false; onAttachFile() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Прикрепить фото") },
-                        leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
-                        onClick = { plusMenuExpanded = false; onAttachImage() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Прикрепить видео") },
-                        leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null) },
-                        onClick = { plusMenuExpanded = false; onAttachVideo() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Добавить ещё папку") },
-                        leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
-                        onClick = { plusMenuExpanded = false; onAddExtraFolder() }
+                    if (inputText.isEmpty()) {
+                        Text(
+                            text = "Ask anything, / for commands, @ for context...",
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 14.sp
+                        )
+                    }
+                    BasicTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        textStyle = LocalTextStyle.current.copy(
+                            color = Color(0xFF111827),
+                            fontSize = 14.sp
+                        ),
+                        cursorBrush = SolidColor(Color(0xFF111827)),
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-            }
 
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = { inputText = it },
-                placeholder = { Text("Задача или /agent задача...") },
-                modifier = Modifier.weight(1f),
-                maxLines = 4
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            if (state.isRunning) {
-                IconButton(onClick = onStop) {
-                    Icon(Icons.Default.Stop, contentDescription = "Остановить", tint = NeonRed)
-                }
-            } else {
-                IconButton(
-                    onClick = {
-                        if (inputText.isNotBlank()) {
-                            onSend(inputText)
-                            inputText = ""
-                        }
-                    },
-                    enabled = inputText.isNotBlank()
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box {
+                            IconButton(
+                                onClick = { plusMenuExpanded = true },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Прикрепить", tint = MutedText, modifier = Modifier.size(20.dp))
+                            }
+                            DropdownMenu(
+                                expanded = plusMenuExpanded,
+                                onDismissRequest = { plusMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Прикрепить файл") },
+                                    leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
+                                    onClick = { plusMenuExpanded = false; onAttachFile() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Прикрепить фото") },
+                                    leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                                    onClick = { plusMenuExpanded = false; onAttachImage() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Прикрепить видео") },
+                                    leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null) },
+                                    onClick = { plusMenuExpanded = false; onAttachVideo() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Добавить ещё папку") },
+                                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                                    onClick = { plusMenuExpanded = false; onAddExtraFolder() }
+                                )
+                            }
+                        }
+
+                        // Model Picker Pill
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clickable { modelMenuExpanded = true }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = state.settings.modelName.removePrefix("@cf/").take(22),
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF374151),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Модель",
+                                    tint = MutedText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = modelMenuExpanded,
+                                onDismissRequest = { modelMenuExpanded = false }
+                            ) {
+                                state.availableModels.take(15).forEach { opt ->
+                                    DropdownMenuItem(
+                                        text = { Text(opt.displayName, fontSize = 13.sp) },
+                                        onClick = {
+                                            modelMenuExpanded = false
+                                            onSelectModel(opt.id)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Auto/Confirm Mode Pill
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clickable { modeMenuExpanded = true }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (state.settings.autoApproveWrites) "Auto" else "Confirm",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF374151)
+                                )
+                                Icon(
+                                    Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Режим",
+                                    tint = MutedText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = modeMenuExpanded,
+                                onDismissRequest = { modeMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Auto (без подтверждения)") },
+                                    onClick = { modeMenuExpanded = false; onToggleAutoApprove(true) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Confirm (с подтверждением)") },
+                                    onClick = { modeMenuExpanded = false; onToggleAutoApprove(false) }
+                                )
+                            }
+                        }
+                    }
+
+                    // Send / Stop Square-Rounded Button
+                    val canSend = inputText.isNotBlank()
+                    Surface(
+                        onClick = {
+                            if (state.isRunning) {
+                                onStop()
+                            } else if (canSend) {
+                                onSend(inputText)
+                                inputText = ""
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = when {
+                            state.isRunning -> NeonRed
+                            canSend -> Color(0xFF111827)
+                            else -> Color(0xFFBDBEC2)
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (state.isRunning) Icons.Default.Stop else Icons.Default.ArrowUpward,
+                                contentDescription = if (state.isRunning) "Остановить" else "Отправить",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -663,20 +977,21 @@ private fun ChatBubble(
         MessageRole.USER -> {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(14.dp),
+                    color = SubtleSurface,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.widthIn(max = 300.dp)
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                         if (msg.attachmentNames.isNotEmpty()) {
                             Text(
                                 text = "Вложения: ${msg.attachmentNames.joinToString(", ")}",
                                 fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MutedText
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                         }
-                        Text(text = msg.text, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text(text = msg.text, color = Color(0xFF111827), fontSize = 14.sp)
                     }
                 }
             }
@@ -684,42 +999,42 @@ private fun ChatBubble(
 
         MessageRole.ASSISTANT -> {
             var thoughtsExpanded by remember { mutableStateOf(false) }
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    if (!msg.thoughts.isNullOrBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                                .clickable { thoughtsExpanded = !thoughtsExpanded }
-                        ) {
-                            Column(modifier = Modifier.padding(8.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                if (!msg.thoughts.isNullOrBlank()) {
+                    Surface(
+                        color = SubtleSurface,
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .clickable { thoughtsExpanded = !thoughtsExpanded }
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Text(
+                                text = if (thoughtsExpanded) "▼ Мысли нейросети" else "▶ Показать мысли нейросети",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MutedText
+                            )
+                            if (thoughtsExpanded) {
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = if (thoughtsExpanded) "▼ Мысли нейросети" else "▶ Показать мысли нейросети",
+                                    text = msg.thoughts,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MutedText
                                 )
-                                if (thoughtsExpanded) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = msg.thoughts,
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
                             }
                         }
                     }
-                    if (msg.text.isNotBlank()) {
-                        Text(text = msg.text)
-                    }
+                }
+                if (msg.text.isNotBlank()) {
+                    Text(
+                        text = msg.text,
+                        color = Color(0xFF111827),
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp
+                    )
                 }
             }
         }
@@ -744,9 +1059,9 @@ private fun ChatBubble(
                             val lines = (msg.diffPreview ?: "Нет подробного diff").lines()
                             lines.forEach { line ->
                                 val lineColor = when {
-                                    line.startsWith("+") -> NeonGreen
-                                    line.startsWith("-") -> NeonRed
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    line.startsWith("+") -> Color(0xFF4ADE80)
+                                    line.startsWith("-") -> Color(0xFFF87171)
+                                    else -> Color(0xFF9CA3AF)
                                 }
                                 Text(line, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = lineColor)
                             }
@@ -764,89 +1079,116 @@ private fun ChatBubble(
                     }
                 )
             }
-            Surface(
-                color = Color(0xFF121821),
-                shape = RoundedCornerShape(10.dp),
+            val rawPath = msg.filePath ?: msg.text
+            val fileName = rawPath.substringAfterLast('/')
+            val dirPath = if (rawPath.contains('/')) "/" + rawPath.substringBeforeLast('/') + "/" else ""
+            val verb = when (msg.text) {
+                "Удалён" -> "Delete"
+                else -> "Edit"
+            }
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { showDiffDialog = true }
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (msg.isReverted) "↩ ${msg.filePath ?: msg.text} (откачено)" else (msg.filePath ?: msg.text),
-                        fontFamily = FontFamily.Monospace,
+                        text = if (msg.isReverted) "Revert" else verb,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (msg.isReverted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
+                        color = if (msg.isReverted) MutedText else Color(0xFF111827)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = fileName,
+                        fontSize = 13.sp,
+                        color = if (msg.isReverted) MutedText else Color(0xFF111827),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (msg.addedLines > 0) {
-                            Text("+${msg.addedLines}", color = NeonGreen, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                        if (msg.removedLines > 0) {
-                            Text("-${msg.removedLines}", color = NeonRed, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                        Text("Diff", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                    if (dirPath.isNotEmpty()) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = dirPath,
+                            fontSize = 12.sp,
+                            color = MutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
                     }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("+${msg.addedLines}", color = NeonGreen, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("-${msg.removedLines}", color = NeonRed, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
 
         MessageRole.TOOL_CALL, MessageRole.TOOL_RESULT -> {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth()
+            val verb = when (msg.toolName) {
+                "read_file" -> "Read"
+                "list_files" -> "List"
+                "search_in_files" -> "Search"
+                "write_file" -> "Write"
+                "patch_file" -> "Patch"
+                "delete_file" -> "Delete"
+                else -> msg.toolName ?: "Tool"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.padding(8.dp)) {
+                Text(
+                    text = verb,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF111827)
+                )
+                if (msg.text.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "⚡ ${msg.toolName.orEmpty()}",
+                        text = msg.text,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontFamily = FontFamily.Monospace
+                        color = MutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (msg.text.isNotBlank()) {
-                        Text(
-                            text = msg.text,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
         }
 
         MessageRole.ARENA_SUMMARY -> {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(12.dp),
+                color = SubtleSurface,
+                border = BorderStroke(1.dp, HairlineBorder),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = "🏟️ ${msg.text}",
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(10.dp),
                     fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    color = Color(0xFF111827)
                 )
             }
         }
 
         MessageRole.DIFF_APPROVAL -> {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
+                color = Color.White,
+                border = BorderStroke(1.dp, HairlineBorder),
                 shape = RoundedCornerShape(12.dp),
-                tonalElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -866,7 +1208,7 @@ private fun ChatBubble(
                         text = msg.diffPreview.orEmpty(),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
-                        color = Color(0xFF9DD2FF),
+                        color = Color(0xFFE5E7EB),
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(Color(0xFF0D1117), RoundedCornerShape(6.dp))
@@ -891,13 +1233,14 @@ private fun ChatBubble(
 
         MessageRole.ERROR -> {
             Surface(
-                color = MaterialTheme.colorScheme.error.copy(alpha = 0.15f),
+                color = Color(0xFFFEF2F2),
+                border = BorderStroke(1.dp, Color(0xFFFECACA)),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = msg.text,
-                    color = MaterialTheme.colorScheme.error,
+                    color = NeonRed,
                     modifier = Modifier.padding(12.dp),
                     fontSize = 13.sp
                 )
@@ -1101,7 +1444,7 @@ private fun FilesTab(
                     modifier = Modifier
                         .width(34.dp)
                         .fillMaxHeight()
-                        .background(Color(0xFF0D1117))
+                        .background(SubtleSurface)
                         .verticalScroll(rememberScrollState())
                         .padding(top = 14.dp, end = 4.dp),
                     horizontalAlignment = Alignment.End
@@ -1715,13 +2058,13 @@ private class CodeSyntaxTransformation : VisualTransformation {
         val annotated = buildAnnotatedString {
             append(raw)
             numberRegex.findAll(raw).forEach { m ->
-                addStyle(SpanStyle(color = Color(0xFFF78C6C)), m.range.first, m.range.last + 1)
+                addStyle(SpanStyle(color = Color(0xFFC2410C)), m.range.first, m.range.last + 1)
             }
             keywordRegex.findAll(raw).forEach { m ->
-                addStyle(SpanStyle(color = Color(0xFFC792EA), fontWeight = FontWeight.SemiBold), m.range.first, m.range.last + 1)
+                addStyle(SpanStyle(color = Color(0xFF7C3AED), fontWeight = FontWeight.SemiBold), m.range.first, m.range.last + 1)
             }
             stringRegex.findAll(raw).forEach { m ->
-                addStyle(SpanStyle(color = Color(0xFFC3E88D)), m.range.first, m.range.last + 1)
+                addStyle(SpanStyle(color = Color(0xFF15803D)), m.range.first, m.range.last + 1)
             }
             commentRegex.findAll(raw).forEach { m ->
                 addStyle(SpanStyle(color = Color(0xFF6A737D)), m.range.first, m.range.last + 1)

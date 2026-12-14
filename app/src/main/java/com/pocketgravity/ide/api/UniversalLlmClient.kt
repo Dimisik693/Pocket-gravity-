@@ -509,21 +509,44 @@ class UniversalLlmClient {
                 lower.contains("too many requests") ||
                 lower.contains("rate_limit") ||
                 lower.contains("rate limit")
-            if (isHttp429) {
+            val isHttp503 = errMsg.startsWith("API ошибка 503") ||
+                errMsg.startsWith("Anthropic ошибка 503") ||
+                lower.contains("ошибка 503") ||
+                lower.contains("http 503") ||
+                lower.contains("error 503") ||
+                lower.contains("service unavailable") ||
+                lower.contains("overloaded")
+            val isHttp403 = errMsg.startsWith("API ошибка 403") ||
+                errMsg.startsWith("Anthropic ошибка 403") ||
+                lower.contains("ошибка 403") ||
+                lower.contains("http 403") ||
+                lower.contains("error 403") ||
+                lower.contains("forbidden") ||
+                lower.contains("permission_denied") ||
+                lower.contains("недоступен напрямую")
+
+            if (isHttp429 || isHttp503 || isHttp403) {
                 val q = '"'
-                val isHardBlock = lower.contains("${q}limit${q}: 0") ||
+                val isHardBlock = isHttp403 ||
+                    lower.contains("${q}limit${q}: 0") ||
                     lower.contains("${q}limit${q}:0") ||
                     lower.contains("freeusagelimiterror") ||
                     lower.contains("insufficient_quota")
                 if (isHardBlock || skipWaitOn429) {
+                    val tag = when {
+                        isHttp503 -> "Ошибка 503"
+                        isHttp403 -> "Ошибка 403"
+                        else -> "Лимит/ошибка 429"
+                    }
                     return@withContext Result.failure(
-                        IllegalStateException("Лимит/ошибка 429: ${errMsg.take(320)}")
+                        IllegalStateException("$tag: ${errMsg.take(320)}")
                     )
                 }
                 if (attempt < 2) {
-                    val waitSec = parseRetrySeconds(errMsg).coerceIn(3, 15)
+                    val waitSec = if (isHttp503) 3 else parseRetrySeconds(errMsg).coerceIn(3, 15)
+                    val waitLabel = if (isHttp503) "Сервер перегружен (503)" else "Лимит API (429)"
                     for (sec in waitSec downTo 1) {
-                        onStatusText("Лимит API (429): жду $sec сек...")
+                        onStatusText("$waitLabel: жду $sec сек...")
                         delay(1000L)
                     }
                     onStatusText("Повторный запрос...")
@@ -722,7 +745,7 @@ class UniversalLlmClient {
             val errBody = resp.body?.string().orEmpty()
             val retryHdr = resp.header("Retry-After")?.let { "Retry after ${it}s. " }.orEmpty()
             if ((resp.code == 403 || resp.code == 401 || resp.code == 404) && provider == LlmProvider.OPENCODE_FREE) {
-                error("OpenCode Free недоступен напрямую с телефона (сервер требует клиент OpenCode CLI: $errBody). Получите бесплатный ключ без карты в Google AI Studio (AIza...) или Groq (gsk_...) и вставьте в Настройках, либо запустите npx zen-proxy в Termux (http://127.0.0.1:8787/v1).")
+                error("HTTP ${resp.code}: OpenCode Free недоступен напрямую с телефона (сервер требует клиент OpenCode CLI: $errBody). Получите бесплатный ключ без карты в Google AI Studio (AIza...) или Groq (gsk_...) и вставьте в Настройках, либо запустите npx zen-proxy в Termux (http://127.0.0.1:8787/v1).")
             }
             if (resp.code == 404 && provider == LlmProvider.NVIDIA) {
                 error("NVIDIA 404 (модель '$modelName' не найдена или у аккаунта на build.nvidia.com не включены Public API Endpoints). Попробуйте выбрать в Настройках другую модель или проверьте права ключа на build.nvidia.com.")
