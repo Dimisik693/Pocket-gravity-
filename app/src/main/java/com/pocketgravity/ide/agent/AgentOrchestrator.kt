@@ -8,6 +8,7 @@ import com.pocketgravity.ide.api.UniversalLlmClient
 import com.pocketgravity.ide.files.SafFileManager
 import com.pocketgravity.ide.model.ApiProfile
 import com.pocketgravity.ide.model.AppSettings
+import com.pocketgravity.ide.model.AttachmentKind
 import com.pocketgravity.ide.model.ChatAttachment
 import com.pocketgravity.ide.model.ChatMessage
 import com.pocketgravity.ide.model.ExtraFolder
@@ -65,6 +66,8 @@ class AgentOrchestrator(
         return lower.contains("429") ||
             lower.contains("503") ||
             lower.contains("403") ||
+            lower.contains("504") ||
+            lower.contains("408") ||
             lower.contains("лимит") ||
             lower.contains("rate limit") ||
             lower.contains("rate_limit") ||
@@ -74,16 +77,63 @@ class AgentOrchestrator(
             lower.contains("overloaded") ||
             lower.contains("forbidden") ||
             lower.contains("permission_denied") ||
-            lower.contains("недоступен напрямую")
+            lower.contains("недоступен напрямую") ||
+            lower.contains("timeout") ||
+            lower.contains("timed out") ||
+            lower.contains("таймаут") ||
+            lower.contains("deadline exceeded")
     }
 
     private fun errorCodeLabel(errMsg: String): String {
         val lower = errMsg.lowercase()
         return when {
+            lower.contains("timeout") || lower.contains("timed out") || lower.contains("таймаут") ||
+                lower.contains("deadline exceeded") || lower.contains("504") || lower.contains("408") -> "Таймаут"
             lower.contains("503") || lower.contains("service unavailable") || lower.contains("overloaded") -> "Ошибка 503"
             lower.contains("403") || lower.contains("forbidden") || lower.contains("недоступен напрямую") -> "Ошибка 403"
             else -> "Лимит 429"
         }
+    }
+
+    private fun chooseBestModelForTask(
+        profile: ApiProfile,
+        taskPrompt: String,
+        hasMedia: Boolean
+    ): String {
+        val pool = profile.cachedModels
+        if (pool.isEmpty()) return profile.modelName
+
+        val lowerTask = taskPrompt.lowercase()
+        val isCodingOrHeavy = lowerTask.contains("/agent") ||
+            lowerTask.length > 160 ||
+            listOf("код", "файл", "исправ", "создай", "напиши", "добав", "рефактор", "баг", "ошиб", "класс", "функц", "fix", "code", "create", "implement", "refactor", "build", "debug")
+                .any { lowerTask.contains(it) }
+
+        if (hasMedia) {
+            val visionPrefs = listOf("gemini-2.5-flash", "gemini-4", "gpt-4o", "claude", "omni", "vision", "-vl")
+            visionPrefs.forEach { kw ->
+                pool.firstOrNull { it.contains(kw, ignoreCase = true) }?.let { return it }
+            }
+        }
+
+        if (isCodingOrHeavy) {
+            val codingPrefs = listOf(
+                "coder", "deepseek-r1", "deepseek-chat", "claude-sonnet", "claude-3-7",
+                "qwen2.5-coder", "llama-3.3-70b", "gpt-4.1", "gpt-4o", "o4-mini",
+                "gemini-4-neon", "gemini-4-hydrogen", "gemini-2.5-pro", "gemini-2.5-flash",
+                "grok-3", "big-pickle"
+            )
+            codingPrefs.forEach { kw ->
+                pool.firstOrNull { it.contains(kw, ignoreCase = true) }?.let { return it }
+            }
+        } else {
+            val fastPrefs = listOf("flash-lite", "flash", "mini", "8b", "haiku", "big-pickle")
+            fastPrefs.forEach { kw ->
+                pool.firstOrNull { it.contains(kw, ignoreCase = true) }?.let { return it }
+            }
+        }
+
+        return if (profile.modelName.isNotBlank() && pool.contains(profile.modelName)) profile.modelName else pool.first()
     }
 
     private fun buildAssistantMessageForProvider(provider: LlmProvider, turn: LlmTurnResult): JSONObject {
@@ -290,13 +340,18 @@ class AgentOrchestrator(
                         exhaustedSignatures.add(altSig)
                         onStatusText("${errorCodeLabel(errMsg)} — сразу переключаюсь на «${alt.name}»...")
 
+                        val chosenModel = chooseBestModelForTask(
+                            profile = alt,
+                            taskPrompt = userPrompt,
+                            hasMedia = attachments.any { it.kind == AttachmentKind.IMAGE || it.kind == AttachmentKind.VIDEO }
+                        )
                         val altSettings = activeSettings.copy(
                             apiKey = alt.apiKey,
                             provider = alt.provider,
                             customBaseUrl = alt.customBaseUrl,
                             cloudflareAccountId = alt.cloudflareAccountId,
                             cloudflareGatewayId = alt.cloudflareGatewayId,
-                            modelName = alt.modelName
+                            modelName = chosenModel
                         )
                         val altConversation = buildConversationHistory(
                             provider = altSettings.provider,
@@ -346,7 +401,7 @@ class AgentOrchestrator(
                             onMessage(
                                 ChatMessage(
                                     role = MessageRole.ASSISTANT,
-                                    text = "⚡ ${errorCodeLabel(errMsg)} — сразу переключено на «${alt.name}» (${alt.modelName}), продолжаю задачу."
+                                    text = "⚡ ${errorCodeLabel(errMsg)} — сразу переключено на «${alt.name}» ($chosenModel), продолжаю задачу."
                                 )
                             )
                             break
@@ -447,13 +502,14 @@ class AgentOrchestrator(
             for ((idx, alt) in alts.withIndex()) {
                 val errCode = errorCodeLabel(res.exceptionOrNull()?.message.orEmpty())
                 onStatusText("$errCode в Арене — переключаюсь на «${alt.name}»...")
+                val chosenModel = chooseBestModelForTask(alt, promptText, attachments.isNotEmpty())
                 val altSettings = active.copy(
                     apiKey = alt.apiKey,
                     provider = alt.provider,
                     customBaseUrl = alt.customBaseUrl,
                     cloudflareAccountId = alt.cloudflareAccountId,
                     cloudflareGatewayId = alt.cloudflareGatewayId,
-                    modelName = alt.modelName
+                    modelName = chosenModel
                 )
                 val altConv = JSONArray().put(llmClient.buildUserMessage(altSettings.provider, promptText, attachments))
                 val altRes = llmClient.streamNextStepWithRetry(
@@ -687,13 +743,14 @@ class AgentOrchestrator(
                     exhausted.add(altSig)
                     val errCode = errorCodeLabel(resAttempt.exceptionOrNull()?.message.orEmpty())
                     onStatusText("$errCode — переключаюсь на «${alt.name}»...")
+                    val chosenModel = chooseBestModelForTask(alt, taskPrompt, false)
                     val altSettings = activeSettings.copy(
                         apiKey = alt.apiKey,
                         provider = alt.provider,
                         customBaseUrl = alt.customBaseUrl,
                         cloudflareAccountId = alt.cloudflareAccountId,
                         cloudflareGatewayId = alt.cloudflareGatewayId,
-                        modelName = alt.modelName
+                        modelName = chosenModel
                     )
                     val altConv = JSONArray().put(llmClient.buildUserMessage(altSettings.provider, userMsg))
                     stepEvents.forEach { (turn, tr) ->

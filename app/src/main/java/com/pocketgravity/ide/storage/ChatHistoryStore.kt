@@ -209,7 +209,10 @@ class ApiProfilesStore(context: Context) {
                         customBaseUrl = obj.optString("customBaseUrl", ""),
                         cloudflareAccountId = obj.optString("cloudflareAccountId", ""),
                         cloudflareGatewayId = obj.optString("cloudflareGatewayId", ""),
-                        modelName = obj.optString("modelName", "gemini-2.5-flash")
+                        modelName = obj.optString("modelName", "gemini-2.5-flash"),
+                        cachedModels = obj.optJSONArray("cachedModels")?.let { cmArr ->
+                            (0 until cmArr.length()).mapNotNull { idx -> cmArr.optString(idx).takeIf { s -> s.isNotBlank() } }
+                        } ?: emptyList()
                     )
                 )
             }
@@ -229,6 +232,7 @@ class ApiProfilesStore(context: Context) {
                 put("cloudflareAccountId", p.cloudflareAccountId)
                 put("cloudflareGatewayId", p.cloudflareGatewayId)
                 put("modelName", p.modelName)
+                put("cachedModels", JSONArray(p.cachedModels.take(60)))
             })
         }
         prefs.edit().putString("profiles", arr.toString()).apply()

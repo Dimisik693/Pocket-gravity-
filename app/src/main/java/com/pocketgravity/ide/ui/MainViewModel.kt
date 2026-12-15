@@ -198,6 +198,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cloudflareGatewayId = cloudflareGatewayId.trim(),
                         modelName = selected
                     )
+                    val modelIds = res.models.map { it.id }
+                    autoSaveApiKeyProfile(newSettings, modelIds)
                     updateSettings(newSettings)
                     _uiState.update {
                         it.copy(
@@ -384,6 +386,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .putInt("target_jdk", fixedSettings.targetJdkVersion)
             .apply()
         _uiState.update { it.copy(settings = fixedSettings) }
+        if (fixedSettings.apiKey.isNotBlank() || fixedSettings.customBaseUrl.isNotBlank()) {
+            val matchingModels = _uiState.value.availableModels
+                .filter { it.provider == fixedSettings.provider }
+                .map { it.id }
+            autoSaveApiKeyProfile(fixedSettings, matchingModels)
+        }
+    }
+
+    private fun autoSaveApiKeyProfile(s: AppSettings, modelIds: List<String> = emptyList()) {
+        if (s.apiKey.isBlank() && s.customBaseUrl.isBlank()) return
+        val current = _uiState.value.apiProfiles
+        val existingIdx = current.indexOfFirst {
+            it.provider == s.provider &&
+                it.apiKey == s.apiKey &&
+                it.customBaseUrl == s.customBaseUrl &&
+                it.cloudflareAccountId == s.cloudflareAccountId &&
+                it.cloudflareGatewayId == s.cloudflareGatewayId
+        }
+        val updated = if (existingIdx >= 0) {
+            val existing = current[existingIdx]
+            val mergedModels = if (modelIds.isNotEmpty()) modelIds else existing.cachedModels
+            val updatedItem = existing.copy(
+                modelName = s.modelName.ifBlank { existing.modelName },
+                cachedModels = mergedModels
+            )
+            current.toMutableList().apply { set(existingIdx, updatedItem) }
+        } else {
+            val suffix = s.apiKey.takeLast(4).takeIf { it.isNotBlank() } ?: "Custom"
+            val autoName = "${s.provider.displayName} • $suffix"
+            val newProfile = ApiProfile(
+                name = autoName,
+                apiKey = s.apiKey,
+                provider = s.provider,
+                customBaseUrl = s.customBaseUrl,
+                cloudflareAccountId = s.cloudflareAccountId,
+                cloudflareGatewayId = s.cloudflareGatewayId,
+                modelName = s.modelName,
+                cachedModels = modelIds
+            )
+            current + newProfile
+        }
+        profilesStore.saveProfiles(updated)
+        _uiState.update { it.copy(apiProfiles = updated) }
     }
 
     fun setTargetJdk(version: Int) {
@@ -484,6 +529,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveCurrentAsProfile(name: String) {
         val s = _uiState.value.settings
         val cleanName = name.trim().ifBlank { s.provider.displayName }
+        val matchingModels = _uiState.value.availableModels
+            .filter { it.provider == s.provider }
+            .map { it.id }
         val profile = ApiProfile(
             name = cleanName,
             apiKey = s.apiKey,
@@ -491,7 +539,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             customBaseUrl = s.customBaseUrl,
             cloudflareAccountId = s.cloudflareAccountId,
             cloudflareGatewayId = s.cloudflareGatewayId,
-            modelName = s.modelName
+            modelName = s.modelName,
+            cachedModels = matchingModels
         )
         val updated = _uiState.value.apiProfiles.filterNot { it.name.equals(cleanName, ignoreCase = true) } + profile
         profilesStore.saveProfiles(updated)

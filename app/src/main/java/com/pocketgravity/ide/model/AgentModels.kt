@@ -140,5 +140,6 @@ data class ApiProfile(
     val customBaseUrl: String = "",
     val cloudflareAccountId: String = "",
     val cloudflareGatewayId: String = "",
-    val modelName: String
+    val modelName: String,
+    val cachedModels: List<String> = emptyList()
 )

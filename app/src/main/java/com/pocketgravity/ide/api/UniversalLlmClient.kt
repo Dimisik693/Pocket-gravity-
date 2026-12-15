@@ -499,8 +499,19 @@ class UniversalLlmClient {
 
             if (result.isSuccess) return@withContext result
 
-            val errMsg = result.exceptionOrNull()?.message.orEmpty()
+            val ex = result.exceptionOrNull()
+            val errMsg = ex?.message.orEmpty()
             val lower = errMsg.lowercase()
+            val isTimeout = ex is java.net.SocketTimeoutException ||
+                ex is java.io.InterruptedIOException ||
+                lower.contains("timeout") ||
+                lower.contains("timed out") ||
+                lower.contains("таймаут") ||
+                lower.contains("deadline exceeded") ||
+                errMsg.startsWith("API ошибка 504") ||
+                errMsg.startsWith("API ошибка 408") ||
+                lower.contains("http 504") ||
+                lower.contains("http 408")
             val isHttp429 = errMsg.startsWith("API ошибка 429") ||
                 errMsg.startsWith("Anthropic ошибка 429") ||
                 lower.contains("error 429") ||
@@ -525,7 +536,7 @@ class UniversalLlmClient {
                 lower.contains("permission_denied") ||
                 lower.contains("недоступен напрямую")
 
-            if (isHttp429 || isHttp503 || isHttp403) {
+            if (isHttp429 || isHttp503 || isHttp403 || isTimeout) {
                 val q = '"'
                 val isHardBlock = isHttp403 ||
                     lower.contains("${q}limit${q}: 0") ||
@@ -534,6 +545,7 @@ class UniversalLlmClient {
                     lower.contains("insufficient_quota")
                 if (isHardBlock || skipWaitOn429) {
                     val tag = when {
+                        isTimeout -> "Таймаут"
                         isHttp503 -> "Ошибка 503"
                         isHttp403 -> "Ошибка 403"
                         else -> "Лимит/ошибка 429"
@@ -543,8 +555,12 @@ class UniversalLlmClient {
                     )
                 }
                 if (attempt < 2) {
-                    val waitSec = if (isHttp503) 3 else parseRetrySeconds(errMsg).coerceIn(3, 15)
-                    val waitLabel = if (isHttp503) "Сервер перегружен (503)" else "Лимит API (429)"
+                    val waitSec = if (isHttp503 || isTimeout) 3 else parseRetrySeconds(errMsg).coerceIn(3, 15)
+                    val waitLabel = when {
+                        isTimeout -> "Таймаут соединения"
+                        isHttp503 -> "Сервер перегружен (503)"
+                        else -> "Лимит API (429)"
+                    }
                     for (sec in waitSec downTo 1) {
                         onStatusText("$waitLabel: жду $sec сек...")
                         delay(1000L)
