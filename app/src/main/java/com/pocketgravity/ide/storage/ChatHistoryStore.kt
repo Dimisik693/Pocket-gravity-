@@ -7,7 +7,6 @@ import com.pocketgravity.ide.model.MessageRole
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.UUID
 
 class ChatHistoryStore(private val context: Context) {
 
@@ -29,7 +28,7 @@ class ChatHistoryStore(private val context: Context) {
                         .getOrDefault(MessageRole.ASSISTANT)
                     msgs.add(
                         ChatMessage(
-                            id = m.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            id = m.optString("id"),
                             role = role,
                             text = m.optString("text"),
                             thoughts = m.optString("thoughts").takeIf { it.isNotBlank() },
@@ -58,7 +57,6 @@ class ChatHistoryStore(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    @Synchronized
     fun saveSessions(sessions: List<ChatSession>) {
         runCatching {
             val arr = JSONArray()
@@ -207,12 +205,7 @@ class ApiProfilesStore(context: Context) {
                         apiKey = obj.optString("apiKey", ""),
                         provider = prov,
                         customBaseUrl = obj.optString("customBaseUrl", ""),
-                        cloudflareAccountId = obj.optString("cloudflareAccountId", ""),
-                        cloudflareGatewayId = obj.optString("cloudflareGatewayId", ""),
-                        modelName = obj.optString("modelName", "gemini-2.5-flash"),
-                        cachedModels = obj.optJSONArray("cachedModels")?.let { cmArr ->
-                            (0 until cmArr.length()).mapNotNull { idx -> cmArr.optString(idx).takeIf { s -> s.isNotBlank() } }
-                        } ?: emptyList()
+                        modelName = obj.optString("modelName", "gemini-2.5-flash")
                     )
                 )
             }
@@ -229,10 +222,7 @@ class ApiProfilesStore(context: Context) {
                 put("apiKey", p.apiKey)
                 put("provider", p.provider.name)
                 put("customBaseUrl", p.customBaseUrl)
-                put("cloudflareAccountId", p.cloudflareAccountId)
-                put("cloudflareGatewayId", p.cloudflareGatewayId)
                 put("modelName", p.modelName)
-                put("cachedModels", JSONArray(p.cachedModels.take(60)))
             })
         }
         prefs.edit().putString("profiles", arr.toString()).apply()

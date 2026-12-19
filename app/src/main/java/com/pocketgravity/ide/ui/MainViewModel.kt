@@ -34,7 +34,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 data class MainUiState(
     val sessions: List<ChatSession> = emptyList(),
@@ -62,9 +61,7 @@ data class MainUiState(
     val usageStats: UsageStats = UsageStats(),
     val apiProfiles: List<ApiProfile> = emptyList(),
     val autoFallback429: Boolean = true,
-    val isImportingRepo: Boolean = false,
-    val needsCloudflareAccountId: Boolean = false,
-    val needsCloudflareGatewayId: Boolean = false
+    val isImportingRepo: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -96,8 +93,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             apiKey = prefs.getString("api_key", "").orEmpty(),
             provider = savedProvider,
             customBaseUrl = prefs.getString("custom_base_url", "").orEmpty(),
-            cloudflareAccountId = prefs.getString("cloudflare_account_id", "").orEmpty(),
-            cloudflareGatewayId = prefs.getString("cloudflare_gateway_id", "").orEmpty(),
             modelName = prefs.getString("model_name", "big-pickle") ?: "big-pickle",
             autoApproveWrites = prefs.getBoolean("auto_approve", true),
             showThoughts = prefs.getBoolean("show_thoughts", true),
@@ -123,13 +118,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (savedUri != null) refreshFiles(savedUri)
-        checkApiKeyAndLoadModels(
-            apiKey = settings.apiKey,
-            customBaseUrl = settings.customBaseUrl,
-            preferredProvider = settings.provider,
-            cloudflareAccountId = settings.cloudflareAccountId,
-            cloudflareGatewayId = settings.cloudflareGatewayId
-        )
+        checkApiKeyAndLoadModels(settings.apiKey, settings.customBaseUrl)
     }
 
     fun startNewChat() {
@@ -163,52 +152,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         historyStore.saveSessions(nextList)
     }
 
-    fun checkApiKeyAndLoadModels(
-        apiKey: String,
-        customBaseUrl: String = _uiState.value.settings.customBaseUrl,
-        preferredProvider: LlmProvider? = null,
-        cloudflareAccountId: String = _uiState.value.settings.cloudflareAccountId,
-        cloudflareGatewayId: String = _uiState.value.settings.cloudflareGatewayId
-    ) {
+    fun checkApiKeyAndLoadModels(apiKey: String, customBaseUrl: String = _uiState.value.settings.customBaseUrl) {
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isCheckingKey = true,
-                    tierStatusMessage = "Определение сервиса и загрузка моделей...",
-                    needsCloudflareAccountId = false,
-                    needsCloudflareGatewayId = false
-                )
-            }
-            llmClient.detectProviderAndModels(
-                apiKey = apiKey,
-                customBaseUrl = customBaseUrl,
-                preferredProvider = preferredProvider,
-                cloudflareAccountId = cloudflareAccountId,
-                cloudflareGatewayId = cloudflareGatewayId
-            ).fold(
+            _uiState.update { it.copy(isCheckingKey = true, tierStatusMessage = "Определение сервиса и загрузка моделей...") }
+            llmClient.detectProviderAndModels(apiKey, customBaseUrl).fold(
                 onSuccess = { res ->
                     val currentModel = _uiState.value.settings.modelName
                     val selected = if (res.models.any { it.id == currentModel }) currentModel else res.models.firstOrNull()?.id ?: currentModel
-                    val resolvedAccountId = res.detectedAccountId.ifBlank { cloudflareAccountId.trim() }
                     val newSettings = _uiState.value.settings.copy(
                         apiKey = apiKey.trim(),
                         provider = res.provider,
                         customBaseUrl = customBaseUrl.trim(),
-                        cloudflareAccountId = resolvedAccountId,
-                        cloudflareGatewayId = cloudflareGatewayId.trim(),
                         modelName = selected
                     )
-                    val modelIds = res.models.map { it.id }
-                    autoSaveApiKeyProfile(newSettings, modelIds)
                     updateSettings(newSettings)
                     _uiState.update {
                         it.copy(
                             keyTier = res.tier,
                             availableModels = res.models,
                             tierStatusMessage = res.statusMessage,
-                            isCheckingKey = false,
-                            needsCloudflareAccountId = res.needsCloudflareAccountId,
-                            needsCloudflareGatewayId = res.needsCloudflareGatewayId
+                            isCheckingKey = false
                         )
                     }
                 },
@@ -348,14 +311,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val prevKey = _uiState.value.settings.apiKey
         val key = newSettings.apiKey.trim()
         val url = newSettings.customBaseUrl.trim()
-        val cfAcc = newSettings.cloudflareAccountId.trim()
-        val cfGw = newSettings.cloudflareGatewayId.trim()
         val inferredProvider = when {
-            url.contains("gateway.ai.cloudflare.com", ignoreCase = true) -> LlmProvider.CLOUDFLARE_AI_GATEWAY
-            url.contains("api.cloudflare.com", ignoreCase = true) -> LlmProvider.CLOUDFLARE_WORKERS_AI
             url.isNotBlank() -> LlmProvider.CUSTOM
-            newSettings.provider == LlmProvider.CLOUDFLARE_WORKERS_AI ||
-                newSettings.provider == LlmProvider.CLOUDFLARE_AI_GATEWAY -> newSettings.provider
             key.isBlank() -> LlmProvider.OPENCODE_FREE
             key.startsWith("nvapi-") -> LlmProvider.NVIDIA
             key.startsWith("AIza") -> LlmProvider.GEMINI
@@ -363,22 +320,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             key.startsWith("gsk_") -> LlmProvider.GROQ
             key.startsWith("sk-or-") -> LlmProvider.OPENROUTER
             key.startsWith("xai-") -> LlmProvider.XAI
+            key.startsWith("arena") -> LlmProvider.ARENA
             key != prevKey -> LlmProvider.OPENAI
             else -> newSettings.provider
         }
-        val fixedSettings = newSettings.copy(
-            apiKey = key,
-            customBaseUrl = url,
-            cloudflareAccountId = cfAcc,
-            cloudflareGatewayId = cfGw,
-            provider = inferredProvider
-        )
+        val fixedSettings = newSettings.copy(apiKey = key, customBaseUrl = url, provider = inferredProvider)
         prefs.edit()
             .putString("api_key", fixedSettings.apiKey)
             .putString("provider", fixedSettings.provider.name)
             .putString("custom_base_url", fixedSettings.customBaseUrl)
-            .putString("cloudflare_account_id", fixedSettings.cloudflareAccountId)
-            .putString("cloudflare_gateway_id", fixedSettings.cloudflareGatewayId)
             .putString("model_name", fixedSettings.modelName)
             .putBoolean("auto_approve", fixedSettings.autoApproveWrites)
             .putBoolean("show_thoughts", fixedSettings.showThoughts)
@@ -386,49 +336,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .putInt("target_jdk", fixedSettings.targetJdkVersion)
             .apply()
         _uiState.update { it.copy(settings = fixedSettings) }
-        if (fixedSettings.apiKey.isNotBlank() || fixedSettings.customBaseUrl.isNotBlank()) {
-            val matchingModels = _uiState.value.availableModels
-                .filter { it.provider == fixedSettings.provider }
-                .map { it.id }
-            autoSaveApiKeyProfile(fixedSettings, matchingModels)
-        }
-    }
-
-    private fun autoSaveApiKeyProfile(s: AppSettings, modelIds: List<String> = emptyList()) {
-        if (s.apiKey.isBlank() && s.customBaseUrl.isBlank()) return
-        val current = _uiState.value.apiProfiles
-        val existingIdx = current.indexOfFirst {
-            it.provider == s.provider &&
-                it.apiKey == s.apiKey &&
-                it.customBaseUrl == s.customBaseUrl &&
-                it.cloudflareAccountId == s.cloudflareAccountId &&
-                it.cloudflareGatewayId == s.cloudflareGatewayId
-        }
-        val updated = if (existingIdx >= 0) {
-            val existing = current[existingIdx]
-            val mergedModels = if (modelIds.isNotEmpty()) modelIds else existing.cachedModels
-            val updatedItem = existing.copy(
-                modelName = s.modelName.ifBlank { existing.modelName },
-                cachedModels = mergedModels
-            )
-            current.toMutableList().apply { set(existingIdx, updatedItem) }
-        } else {
-            val suffix = s.apiKey.takeLast(4).takeIf { it.isNotBlank() } ?: "Custom"
-            val autoName = "${s.provider.displayName} • $suffix"
-            val newProfile = ApiProfile(
-                name = autoName,
-                apiKey = s.apiKey,
-                provider = s.provider,
-                customBaseUrl = s.customBaseUrl,
-                cloudflareAccountId = s.cloudflareAccountId,
-                cloudflareGatewayId = s.cloudflareGatewayId,
-                modelName = s.modelName,
-                cachedModels = modelIds
-            )
-            current + newProfile
-        }
-        profilesStore.saveProfiles(updated)
-        _uiState.update { it.copy(apiProfiles = updated) }
     }
 
     fun setTargetJdk(version: Int) {
@@ -475,34 +382,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeJob?.cancel()
         activeJob = viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    orchestrator.runTask(
-                        userPrompt = trimmed,
-                        attachments = currentAttachments,
-                        priorMessages = priorMessages,
-                        recentChatsMemory = recentMemory,
-                        folderUri = uri,
-                        extraFolders = _uiState.value.extraFolders,
-                        settings = _uiState.value.settings,
-                        fallbackProfiles = _uiState.value.apiProfiles,
-                        autoFallback429 = _uiState.value.autoFallback429,
-                        onProfileSwitched = { switched -> updateSettings(switched) },
-                        onStatusText = { status -> _uiState.update { it.copy(thinkingStatusText = status) } },
-                        onMessage = { msg -> appendMessage(msg) },
-                        onUpdateMessage = { id, transform ->
-                            _uiState.update { state ->
-                                val updatedMsgs = state.messages.map { if (it.id == id) transform(it) else it }
-                                state.copy(messages = updatedMsgs)
-                            }
-                        },
-                        onPendingApproval = { pending -> _uiState.update { it.copy(pendingApproval = pending) } },
-                        onFilesChanged = { refreshFiles(uri) }
-                    )
-                }
+                orchestrator.runTask(
+                    userPrompt = trimmed,
+                    attachments = currentAttachments,
+                    priorMessages = priorMessages,
+                    recentChatsMemory = recentMemory,
+                    folderUri = uri,
+                    extraFolders = _uiState.value.extraFolders,
+                    settings = _uiState.value.settings,
+                    fallbackProfiles = _uiState.value.apiProfiles,
+                    autoFallback429 = _uiState.value.autoFallback429,
+                    onStatusText = { status -> _uiState.update { it.copy(thinkingStatusText = status) } },
+                    onMessage = { msg -> appendMessage(msg) },
+                    onUpdateMessage = { id, transform ->
+                        _uiState.update { state ->
+                            val updatedMsgs = state.messages.map { if (it.id == id) transform(it) else it }
+                            state.copy(messages = updatedMsgs)
+                        }
+                        persistActiveSession()
+                    },
+                    onPendingApproval = { pending -> _uiState.update { it.copy(pendingApproval = pending) } },
+                    onFilesChanged = { refreshFiles(uri) }
+                )
             } catch (_: CancellationException) {
                 appendMessage(ChatMessage(role = MessageRole.ASSISTANT, text = "Запрос остановлен пользователем."))
-            } catch (t: Throwable) {
-                appendMessage(ChatMessage(role = MessageRole.ERROR, text = "Ошибка выполнения: ${t.message ?: t::class.java.simpleName}"))
             } finally {
                 _uiState.update { it.copy(isRunning = false, thinkingStatusText = "") }
                 persistActiveSession()
@@ -529,18 +432,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveCurrentAsProfile(name: String) {
         val s = _uiState.value.settings
         val cleanName = name.trim().ifBlank { s.provider.displayName }
-        val matchingModels = _uiState.value.availableModels
-            .filter { it.provider == s.provider }
-            .map { it.id }
         val profile = ApiProfile(
             name = cleanName,
             apiKey = s.apiKey,
             provider = s.provider,
             customBaseUrl = s.customBaseUrl,
-            cloudflareAccountId = s.cloudflareAccountId,
-            cloudflareGatewayId = s.cloudflareGatewayId,
-            modelName = s.modelName,
-            cachedModels = matchingModels
+            modelName = s.modelName
         )
         val updated = _uiState.value.apiProfiles.filterNot { it.name.equals(cleanName, ignoreCase = true) } + profile
         profilesStore.saveProfiles(updated)
@@ -553,18 +450,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             apiKey = profile.apiKey,
             provider = profile.provider,
             customBaseUrl = profile.customBaseUrl,
-            cloudflareAccountId = profile.cloudflareAccountId,
-            cloudflareGatewayId = profile.cloudflareGatewayId,
             modelName = profile.modelName
         )
         updateSettings(newSettings)
-        checkApiKeyAndLoadModels(
-            apiKey = profile.apiKey,
-            customBaseUrl = profile.customBaseUrl,
-            preferredProvider = profile.provider,
-            cloudflareAccountId = profile.cloudflareAccountId,
-            cloudflareGatewayId = profile.cloudflareGatewayId
-        )
+        checkApiKeyAndLoadModels(profile.apiKey, profile.customBaseUrl)
     }
 
     fun deleteProfile(profileId: String) {
@@ -644,8 +533,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.sortedByDescending { it.updatedAt }
 
         _uiState.update { it.copy(sessions = updatedSessions) }
-        viewModelScope.launch(Dispatchers.IO) {
-            historyStore.saveSessions(updatedSessions)
-        }
+        historyStore.saveSessions(updatedSessions)
     }
 }

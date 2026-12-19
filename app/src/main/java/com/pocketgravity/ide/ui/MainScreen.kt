@@ -3,7 +3,6 @@ package com.pocketgravity.ide.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,12 +10,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -30,7 +27,6 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -54,7 +50,6 @@ import com.pocketgravity.ide.model.ApiKeyTier
 import com.pocketgravity.ide.model.AppSettings
 import com.pocketgravity.ide.model.ChatMessage
 import com.pocketgravity.ide.model.FileItem
-import com.pocketgravity.ide.model.LlmProvider
 import com.pocketgravity.ide.model.MessageRole
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -88,7 +83,7 @@ fun MainScreen(
             drawerContent = {
                 ModalDrawerSheet(
                     modifier = Modifier.width(300.dp),
-                    drawerContainerColor = Color.White
+                    drawerContainerColor = Color(0xFF11161E)
                 ) {
                     Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
                         Row(
@@ -127,7 +122,7 @@ fun MainScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             contentPadding = PaddingValues(vertical = 8.dp)
                         ) {
-                            itemsIndexed(state.sessions, key = { idx, s -> "${s.id}_$idx" }) { _, session ->
+                            items(state.sessions, key = { it.id }) { session ->
                                 val isActive = session.id == state.activeSessionId
                                 Surface(
                                     color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent,
@@ -173,9 +168,7 @@ fun MainScreen(
         ) {
             Scaffold(
                 topBar = {
-                    Column {
                     TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
                         navigationIcon = {
                             IconButton(onClick = { scope.launch { drawerState.open() } }) {
                                 Icon(Icons.Default.Menu, contentDescription = "История чатов")
@@ -203,13 +196,9 @@ fun MainScreen(
                             }
                         }
                     )
-                    HorizontalDivider(color = HairlineBorder)
-                    }
                 },
                 bottomBar = {
-                    Column {
-                    HorizontalDivider(color = HairlineBorder)
-                    NavigationBar(containerColor = Color.White) {
+                    NavigationBar {
                         NavigationBarItem(
                             selected = selectedTab == 0,
                             onClick = { selectedTab = 0 },
@@ -235,7 +224,6 @@ fun MainScreen(
                             label = { Text("Настройки") }
                         )
                     }
-                    }
                 }
             ) { padding ->
                 Box(
@@ -254,10 +242,7 @@ fun MainScreen(
                             onAttachFile = onAttachFile,
                             onAttachImage = onAttachImage,
                             onAttachVideo = onAttachVideo,
-                            onAddExtraFolder = onPickExtraFolder,
-                            onSelectModel = { modelId -> viewModel.updateSettings(state.settings.copy(modelName = modelId)) },
-                            onToggleAutoApprove = { enabled -> viewModel.updateSettings(state.settings.copy(autoApproveWrites = enabled)) },
-                            onNewChat = { viewModel.startNewChat() }
+                            onAddExtraFolder = onPickExtraFolder
                         )
                         1 -> FilesTab(
                             state = state,
@@ -275,9 +260,7 @@ fun MainScreen(
                         2 -> JdkTab(state = state, viewModel = viewModel)
                         3 -> SettingsTab(
                             state = state,
-                            onCheckKey = { key, url, prov, accId, gwId ->
-                                viewModel.checkApiKeyAndLoadModels(key, url, prov, accId, gwId)
-                            },
+                            onCheckKey = { key, url -> viewModel.checkApiKeyAndLoadModels(key, url) },
                             onSave = { viewModel.updateSettings(it) },
                             onSaveProfile = { viewModel.saveCurrentAsProfile(it) },
                             onSelectProfile = { viewModel.selectProfile(it) },
@@ -352,10 +335,10 @@ private fun RotatingLimitRing(onClick: () -> Unit) {
                 drawArc(
                     brush = Brush.sweepGradient(
                         colors = listOf(
-                            Color(0xFF6B7280),
+                            Color(0xFF4F9CFF),
                             NeonGreen,
                             Color(0xFF8B5CF6),
-                            Color(0xFF6B7280)
+                            Color(0xFF4F9CFF)
                         )
                     ),
                     startAngle = 0f,
@@ -397,7 +380,7 @@ private fun AntigravitySplashOverlay() {
                 val w = size.width
                 val h = size.height
                 drawCircle(
-                    color = Color(0xFF6B7280).copy(alpha = 0.28f),
+                    color = Color(0xFF4F9CFF).copy(alpha = 0.28f),
                     radius = w * 0.48f,
                     style = Stroke(width = 4f)
                 )
@@ -410,7 +393,7 @@ private fun AntigravitySplashOverlay() {
                     lineTo(w * 0.20f, h * 0.78f)
                     close()
                 }
-                drawPath(triangle, color = Color(0xFF6B7280))
+                drawPath(triangle, color = Color(0xFF4F9CFF))
                 drawCircle(
                     color = NeonGreen,
                     radius = 7f,
@@ -422,12 +405,12 @@ private fun AntigravitySplashOverlay() {
                 text = "PocketGravity",
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF111827)
+                color = Color(0xFFE6EDF3)
             )
             Text(
                 text = "Autonomous Mobile AI IDE",
                 fontSize = 12.sp,
-                color = Color(0xFF6B7280)
+                color = Color(0xFF4F9CFF)
             )
         }
     }
@@ -487,236 +470,61 @@ private fun AgentChatTab(
     onAttachFile: () -> Unit,
     onAttachImage: () -> Unit,
     onAttachVideo: () -> Unit,
-    onAddExtraFolder: () -> Unit,
-    onSelectModel: (String) -> Unit,
-    onToggleAutoApprove: (Boolean) -> Unit,
-    onNewChat: () -> Unit
+    onAddExtraFolder: () -> Unit
 ) {
     var inputText by remember { mutableStateOf("") }
     var plusMenuExpanded by remember { mutableStateOf(false) }
-    var modelMenuExpanded by remember { mutableStateOf(false) }
-    var modeMenuExpanded by remember { mutableStateOf(false) }
-    var headerMenuExpanded by remember { mutableStateOf(false) }
-    var subTab by remember { mutableIntStateOf(0) } // 0 = Session, 1 = Changes
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-
-    val showScrollDown by remember {
-        derivedStateOf { listState.canScrollForward }
-    }
-
-    val activeTitle = remember(state.sessions, state.activeSessionId) {
-        state.sessions.firstOrNull { it.id == state.activeSessionId }?.title ?: "Новый чат"
-    }
-    val fileChanges = remember(state.messages) {
-        state.messages.filter { it.role == MessageRole.FILE_CHANGE }
-    }
 
     LaunchedEffect(state.messages.size, state.isRunning) {
-        if (state.messages.isNotEmpty() && subTab == 0) {
-            runCatching { listState.scrollToItem(state.messages.size - 1) }
+        if (state.messages.isNotEmpty()) {
+            listState.animateScrollToItem(state.messages.size - 1)
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.White)
-    ) {
-        // Top Segmented Tabs: Session | Changes
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SubtleSurface)
-        ) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (state.messages.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .background(if (subTab == 0) Color.White else SubtleSurface)
-                    .clickable { subTab = 0 }
-                    .padding(vertical = 12.dp),
+                    .fillMaxWidth()
+                    .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Session",
-                    fontSize = 14.sp,
-                    fontWeight = if (subTab == 0) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (subTab == 0) Color(0xFF111827) else MutedText
+                    text = "Свайпните слева направо для истории чатов.\nНажмите «+» слева от поля ввода, чтобы прикрепить файл, фото, видео или ещё одну папку.\nКоманда /agent запускает Арену из 2–15 агентов.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp
                 )
             }
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(44.dp)
-                    .background(HairlineBorder)
-            )
-            Box(
+        } else {
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
-                    .background(if (subTab == 1) Color.White else SubtleSurface)
-                    .clickable { subTab = 1 }
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)
             ) {
-                Text(
-                    text = if (fileChanges.isEmpty()) "Changes" else "Changes (${fileChanges.size})",
-                    fontSize = 14.sp,
-                    fontWeight = if (subTab == 1) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (subTab == 1) Color(0xFF111827) else MutedText
-                )
-            }
-        }
-        HorizontalDivider(color = HairlineBorder)
-
-        // Session Title Header Row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = activeTitle,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color(0xFF111827),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+                items(state.messages, key = { it.id }) { msg ->
+                    ChatBubble(msg = msg, onApprove = onApprove, onRevert = { onRevertChange(msg.id) })
+                }
                 if (state.isRunning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MutedText
-                    )
-                }
-                Box {
-                    IconButton(
-                        onClick = { headerMenuExpanded = true },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.MoreHoriz,
-                            contentDescription = "Меню сессии",
-                            tint = MutedText
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = headerMenuExpanded,
-                        onDismissRequest = { headerMenuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Новый чат") },
-                            onClick = { headerMenuExpanded = false; onNewChat() }
-                        )
-                        if (state.isRunning) {
-                            DropdownMenuItem(
-                                text = { Text("Остановить задачу") },
-                                onClick = { headerMenuExpanded = false; onStop() }
-                            )
-                        }
+                    item {
+                        ThinkingDotsBubble(statusText = state.thinkingStatusText)
                     }
                 }
             }
         }
 
-        // Main Content Area
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (subTab == 0) {
-                if (state.messages.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Свайпните слева направо для истории чатов.\nИспользуйте @ для файлов или /agent для Арены из нескольких агентов.",
-                            color = MutedText,
-                            fontSize = 14.sp
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 56.dp)
-                    ) {
-                        itemsIndexed(state.messages, key = { idx, m -> "${m.id}_$idx" }) { _, msg ->
-                            ChatBubble(msg = msg, onApprove = onApprove, onRevert = { onRevertChange(msg.id) })
-                        }
-                        if (state.isRunning) {
-                            item {
-                                ThinkingDotsBubble(statusText = state.thinkingStatusText)
-                            }
-                        }
-                    }
-                }
-
-                if (showScrollDown && state.messages.isNotEmpty()) {
-                    Surface(
-                        onClick = {
-                            scope.launch {
-                                runCatching { listState.animateScrollToItem(state.messages.lastIndex) }
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.White,
-                        border = BorderStroke(1.dp, HairlineBorder),
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 10.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.ArrowDownward,
-                            contentDescription = "Вниз",
-                            tint = Color(0xFF374151),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).size(16.dp)
-                        )
-                    }
-                }
-            } else {
-                // Changes Tab
-                if (fileChanges.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize().padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("Изменений файлов в этой сессии пока нет.", color = MutedText, fontSize = 14.sp)
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(vertical = 8.dp)
-                    ) {
-                        itemsIndexed(fileChanges, key = { idx, m -> "chg_${m.id}_$idx" }) { _, msg ->
-                            ChatBubble(msg = msg, onApprove = onApprove, onRevert = { onRevertChange(msg.id) })
-                        }
-                    }
-                }
-            }
-        }
-
-        // Attachments / Extra Folders Bar
         if (state.attachments.isNotEmpty() || state.extraFolders.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 state.extraFolders.forEach { folder ->
@@ -737,7 +545,6 @@ private fun AgentChatTab(
             }
         }
 
-        // @ File Autocomplete
         val atTokenMatch = remember(inputText) {
             Regex("(?:^|\\s)@([A-Za-z0-9_./-]*)$").find(inputText)
         }
@@ -749,12 +556,9 @@ private fun AgentChatTab(
 
         if (atSuggestions.isNotEmpty()) {
             Surface(
-                color = SubtleSurface,
-                border = BorderStroke(1.dp, HairlineBorder),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                color = Color(0xFF151C26),
+                tonalElevation = 4.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
                     atSuggestions.forEach { file ->
@@ -769,7 +573,7 @@ private fun AgentChatTab(
                                 .padding(vertical = 6.dp, horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(14.dp), tint = MutedText)
+                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(file.relativePath, fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -778,189 +582,67 @@ private fun AgentChatTab(
             }
         }
 
-        // Bottom Composer Card (matching screenshot)
-        Surface(
-            color = Color.White,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, HairlineBorder),
-            shadowElevation = 2.dp,
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 38.dp, max = 110.dp)
+            Box {
+                IconButton(onClick = { plusMenuExpanded = true }) {
+                    Icon(Icons.Default.AddCircleOutline, contentDescription = "Прикрепить", tint = MaterialTheme.colorScheme.primary)
+                }
+                DropdownMenu(
+                    expanded = plusMenuExpanded,
+                    onDismissRequest = { plusMenuExpanded = false }
                 ) {
-                    if (inputText.isEmpty()) {
-                        Text(
-                            text = "Ask anything, / for commands, @ for context...",
-                            color = Color(0xFF9CA3AF),
-                            fontSize = 14.sp
-                        )
-                    }
-                    BasicTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        textStyle = LocalTextStyle.current.copy(
-                            color = Color(0xFF111827),
-                            fontSize = 14.sp
-                        ),
-                        cursorBrush = SolidColor(Color(0xFF111827)),
-                        modifier = Modifier.fillMaxWidth()
+                    DropdownMenuItem(
+                        text = { Text("Прикрепить файл") },
+                        leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
+                        onClick = { plusMenuExpanded = false; onAttachFile() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Прикрепить фото") },
+                        leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                        onClick = { plusMenuExpanded = false; onAttachImage() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Прикрепить видео") },
+                        leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null) },
+                        onClick = { plusMenuExpanded = false; onAttachVideo() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Добавить ещё папку") },
+                        leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                        onClick = { plusMenuExpanded = false; onAddExtraFolder() }
                     )
                 }
+            }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { inputText = it },
+                placeholder = { Text("Задача или /agent задача...") },
+                modifier = Modifier.weight(1f),
+                maxLines = 4
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            if (state.isRunning) {
+                IconButton(onClick = onStop) {
+                    Icon(Icons.Default.Stop, contentDescription = "Остановить", tint = NeonRed)
+                }
+            } else {
+                IconButton(
+                    onClick = {
+                        if (inputText.isNotBlank()) {
+                            onSend(inputText)
+                            inputText = ""
+                        }
+                    },
+                    enabled = inputText.isNotBlank()
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box {
-                            IconButton(
-                                onClick = { plusMenuExpanded = true },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "Прикрепить", tint = MutedText, modifier = Modifier.size(20.dp))
-                            }
-                            DropdownMenu(
-                                expanded = plusMenuExpanded,
-                                onDismissRequest = { plusMenuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Прикрепить файл") },
-                                    leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
-                                    onClick = { plusMenuExpanded = false; onAttachFile() }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Прикрепить фото") },
-                                    leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
-                                    onClick = { plusMenuExpanded = false; onAttachImage() }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Прикрепить видео") },
-                                    leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null) },
-                                    onClick = { plusMenuExpanded = false; onAttachVideo() }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Добавить ещё папку") },
-                                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
-                                    onClick = { plusMenuExpanded = false; onAddExtraFolder() }
-                                )
-                            }
-                        }
-
-                        // Model Picker Pill
-                        Box {
-                            Row(
-                                modifier = Modifier
-                                    .clickable { modelMenuExpanded = true }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = state.settings.modelName.removePrefix("@cf/").take(22),
-                                    fontSize = 12.sp,
-                                    color = Color(0xFF374151),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Icon(
-                                    Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Модель",
-                                    tint = MutedText,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = modelMenuExpanded,
-                                onDismissRequest = { modelMenuExpanded = false }
-                            ) {
-                                state.availableModels.take(15).forEach { opt ->
-                                    DropdownMenuItem(
-                                        text = { Text(opt.displayName, fontSize = 13.sp) },
-                                        onClick = {
-                                            modelMenuExpanded = false
-                                            onSelectModel(opt.id)
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        // Auto/Confirm Mode Pill
-                        Box {
-                            Row(
-                                modifier = Modifier
-                                    .clickable { modeMenuExpanded = true }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (state.settings.autoApproveWrites) "Auto" else "Confirm",
-                                    fontSize = 12.sp,
-                                    color = Color(0xFF374151)
-                                )
-                                Icon(
-                                    Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Режим",
-                                    tint = MutedText,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = modeMenuExpanded,
-                                onDismissRequest = { modeMenuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Auto (без подтверждения)") },
-                                    onClick = { modeMenuExpanded = false; onToggleAutoApprove(true) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Confirm (с подтверждением)") },
-                                    onClick = { modeMenuExpanded = false; onToggleAutoApprove(false) }
-                                )
-                            }
-                        }
-                    }
-
-                    // Send / Stop Square-Rounded Button
-                    val canSend = inputText.isNotBlank()
-                    Surface(
-                        onClick = {
-                            if (state.isRunning) {
-                                onStop()
-                            } else if (canSend) {
-                                onSend(inputText)
-                                inputText = ""
-                            }
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        color = when {
-                            state.isRunning -> NeonRed
-                            canSend -> Color(0xFF111827)
-                            else -> Color(0xFFBDBEC2)
-                        },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (state.isRunning) Icons.Default.Stop else Icons.Default.ArrowUpward,
-                                contentDescription = if (state.isRunning) "Остановить" else "Отправить",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
                 }
             }
         }
@@ -977,21 +659,20 @@ private fun ChatBubble(
         MessageRole.USER -> {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
-                    color = SubtleSurface,
-                    border = BorderStroke(1.dp, HairlineBorder),
-                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.widthIn(max = 300.dp)
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                    Column(modifier = Modifier.padding(12.dp)) {
                         if (msg.attachmentNames.isNotEmpty()) {
                             Text(
                                 text = "Вложения: ${msg.attachmentNames.joinToString(", ")}",
                                 fontSize = 11.sp,
-                                color = MutedText
+                                color = MaterialTheme.colorScheme.primary
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                         }
-                        Text(text = msg.text, color = Color(0xFF111827), fontSize = 14.sp)
+                        Text(text = msg.text, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                 }
             }
@@ -999,42 +680,42 @@ private fun ChatBubble(
 
         MessageRole.ASSISTANT -> {
             var thoughtsExpanded by remember { mutableStateOf(false) }
-            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                if (!msg.thoughts.isNullOrBlank()) {
-                    Surface(
-                        color = SubtleSurface,
-                        border = BorderStroke(1.dp, HairlineBorder),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp)
-                            .clickable { thoughtsExpanded = !thoughtsExpanded }
-                    ) {
-                        Column(modifier = Modifier.padding(8.dp)) {
-                            Text(
-                                text = if (thoughtsExpanded) "▼ Мысли нейросети" else "▶ Показать мысли нейросети",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MutedText
-                            )
-                            if (thoughtsExpanded) {
-                                Spacer(modifier = Modifier.height(4.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    if (!msg.thoughts.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .clickable { thoughtsExpanded = !thoughtsExpanded }
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
                                 Text(
-                                    text = msg.thoughts,
+                                    text = if (thoughtsExpanded) "▼ Мысли нейросети" else "▶ Показать мысли нейросети",
                                     fontSize = 12.sp,
-                                    color = MutedText
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
+                                if (thoughtsExpanded) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = msg.thoughts,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                if (msg.text.isNotBlank()) {
-                    Text(
-                        text = msg.text,
-                        color = Color(0xFF111827),
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp
-                    )
+                    if (msg.text.isNotBlank()) {
+                        Text(text = msg.text)
+                    }
                 }
             }
         }
@@ -1059,9 +740,9 @@ private fun ChatBubble(
                             val lines = (msg.diffPreview ?: "Нет подробного diff").lines()
                             lines.forEach { line ->
                                 val lineColor = when {
-                                    line.startsWith("+") -> Color(0xFF4ADE80)
-                                    line.startsWith("-") -> Color(0xFFF87171)
-                                    else -> Color(0xFF9CA3AF)
+                                    line.startsWith("+") -> NeonGreen
+                                    line.startsWith("-") -> NeonRed
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                                 Text(line, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = lineColor)
                             }
@@ -1079,116 +760,89 @@ private fun ChatBubble(
                     }
                 )
             }
-            val rawPath = msg.filePath ?: msg.text
-            val fileName = rawPath.substringAfterLast('/')
-            val dirPath = if (rawPath.contains('/')) "/" + rawPath.substringBeforeLast('/') + "/" else ""
-            val verb = when (msg.text) {
-                "Удалён" -> "Delete"
-                else -> "Edit"
-            }
-            Row(
+            Surface(
+                color = Color(0xFF121821),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { showDiffDialog = true }
-                    .padding(vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = if (msg.isReverted) "Revert" else verb,
-                        fontWeight = FontWeight.SemiBold,
+                        text = if (msg.isReverted) "↩ ${msg.filePath ?: msg.text} (откачено)" else (msg.filePath ?: msg.text),
+                        fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
-                        color = if (msg.isReverted) MutedText else Color(0xFF111827)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = fileName,
-                        fontSize = 13.sp,
-                        color = if (msg.isReverted) MutedText else Color(0xFF111827),
+                        fontWeight = FontWeight.Medium,
+                        color = if (msg.isReverted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (dirPath.isNotEmpty()) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = dirPath,
-                            fontSize = 12.sp,
-                            color = MutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (msg.addedLines > 0) {
+                            Text("+${msg.addedLines}", color = NeonGreen, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                        if (msg.removedLines > 0) {
+                            Text("-${msg.removedLines}", color = NeonRed, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                        Text("Diff", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                     }
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("+${msg.addedLines}", color = NeonGreen, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("-${msg.removedLines}", color = NeonRed, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
 
         MessageRole.TOOL_CALL, MessageRole.TOOL_RESULT -> {
-            val verb = when (msg.toolName) {
-                "read_file" -> "Read"
-                "list_files" -> "List"
-                "search_in_files" -> "Search"
-                "write_file" -> "Write"
-                "patch_file" -> "Patch"
-                "delete_file" -> "Delete"
-                else -> msg.toolName ?: "Tool"
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = verb,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF111827)
-                )
-                if (msg.text.isNotBlank()) {
-                    Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.padding(8.dp)) {
                     Text(
-                        text = msg.text,
+                        text = "⚡ ${msg.toolName.orEmpty()}",
                         fontSize = 12.sp,
-                        color = MutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontFamily = FontFamily.Monospace
                     )
+                    if (msg.text.isNotBlank()) {
+                        Text(
+                            text = msg.text,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
 
         MessageRole.ARENA_SUMMARY -> {
             Surface(
-                color = SubtleSurface,
-                border = BorderStroke(1.dp, HairlineBorder),
-                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = "🏟️ ${msg.text}",
-                    modifier = Modifier.padding(10.dp),
+                    modifier = Modifier.padding(12.dp),
                     fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp,
-                    color = Color(0xFF111827)
+                    fontSize = 13.sp
                 )
             }
         }
 
         MessageRole.DIFF_APPROVAL -> {
             Surface(
-                color = Color.White,
-                border = BorderStroke(1.dp, HairlineBorder),
+                color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(12.dp),
+                tonalElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -1208,7 +862,7 @@ private fun ChatBubble(
                         text = msg.diffPreview.orEmpty(),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
-                        color = Color(0xFFE5E7EB),
+                        color = Color(0xFF9DD2FF),
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(Color(0xFF0D1117), RoundedCornerShape(6.dp))
@@ -1233,14 +887,13 @@ private fun ChatBubble(
 
         MessageRole.ERROR -> {
             Surface(
-                color = Color(0xFFFEF2F2),
-                border = BorderStroke(1.dp, Color(0xFFFECACA)),
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.15f),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = msg.text,
-                    color = NeonRed,
+                    color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(12.dp),
                     fontSize = 13.sp
                 )
@@ -1312,26 +965,16 @@ private fun FilesTab(
                                 return true
                             }
                         }
-                        tag = state.webPreviewUrl
                         loadUrl(state.webPreviewUrl)
                         webViewRef = this
                     }
                 },
                 update = { wv ->
-                    if (wv.tag != state.webPreviewUrl) {
-                        wv.tag = state.webPreviewUrl
+                    if (wv.url != state.webPreviewUrl) {
                         wv.loadUrl(state.webPreviewUrl)
                     }
                 }
             )
-            DisposableEffect(Unit) {
-                onDispose {
-                    runCatching {
-                        webViewRef?.stopLoading()
-                        webViewRef?.destroy()
-                    }
-                }
-            }
             if (showConsole) {
                 Surface(
                     color = Color(0xFF0D1117),
@@ -1356,7 +999,8 @@ private fun FilesTab(
         val isModified = editedValue.text != state.selectedFileContent
         val isHtml = state.selectedFilePath.endsWith(".html", ignoreCase = true) ||
             state.selectedFilePath.endsWith(".htm", ignoreCase = true)
-        val lineCount = remember(editedValue.text) { editedValue.text.count { it == '\n' } + 1 }
+        val lineCount = remember(editedValue.text) { editedValue.text.count { it == '
+' } + 1 }
         val qChar = '"'
         val quickSymbols = remember { listOf("{", "}", "(", ")", "[", "]", ";", "=", qChar.toString(), "'", "<", ">", "/", "->", "    ") }
 
@@ -1444,7 +1088,7 @@ private fun FilesTab(
                     modifier = Modifier
                         .width(34.dp)
                         .fillMaxHeight()
-                        .background(SubtleSurface)
+                        .background(Color(0xFF0D1117))
                         .verticalScroll(rememberScrollState())
                         .padding(top = 14.dp, end = 4.dp),
                     horizontalAlignment = Alignment.End
@@ -1568,7 +1212,7 @@ private fun FilesTab(
             )
         }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            itemsIndexed(state.files, key = { idx, f -> "${f.isDirectory}:${f.relativePath}_$idx" }) { _, item ->
+            items(state.files, key = { it.relativePath }) { item ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1671,7 +1315,7 @@ private fun JdkTab(
 @Composable
 private fun SettingsTab(
     state: MainUiState,
-    onCheckKey: (String, String, LlmProvider?, String, String) -> Unit,
+    onCheckKey: (String, String) -> Unit,
     onSave: (AppSettings) -> Unit,
     onSaveProfile: (String) -> Unit,
     onSelectProfile: (String) -> Unit,
@@ -1680,78 +1324,12 @@ private fun SettingsTab(
 ) {
     var apiKey by remember(state.settings) { mutableStateOf(state.settings.apiKey) }
     var customUrl by remember(state.settings) { mutableStateOf(state.settings.customBaseUrl) }
-    var cfAccountId by remember(state.settings) { mutableStateOf(state.settings.cloudflareAccountId) }
-    var cfGatewayId by remember(state.settings) { mutableStateOf(state.settings.cloudflareGatewayId) }
-    var selectedProviderOverride by remember(state.settings.provider) {
-        mutableStateOf(
-            if (state.settings.provider == LlmProvider.CLOUDFLARE_WORKERS_AI ||
-                state.settings.provider == LlmProvider.CLOUDFLARE_AI_GATEWAY
-            ) state.settings.provider else null
-        )
-    }
     var selectedModel by remember(state.settings) { mutableStateOf(state.settings.modelName) }
     var autoApprove by remember(state.settings) { mutableStateOf(state.settings.autoApproveWrites) }
     var showThoughts by remember(state.settings) { mutableStateOf(state.settings.showThoughts) }
     var maxSteps by remember(state.settings) { mutableStateOf(state.settings.maxSteps.toString()) }
     var dropdownExpanded by remember { mutableStateOf(false) }
     var savedBanner by remember { mutableStateOf(false) }
-    var showCfIdDialog by remember(state.needsCloudflareAccountId, state.needsCloudflareGatewayId) {
-        mutableStateOf(state.needsCloudflareAccountId || state.needsCloudflareGatewayId)
-    }
-
-    val isCloudflareActive = selectedProviderOverride == LlmProvider.CLOUDFLARE_WORKERS_AI ||
-        selectedProviderOverride == LlmProvider.CLOUDFLARE_AI_GATEWAY ||
-        state.settings.provider == LlmProvider.CLOUDFLARE_WORKERS_AI ||
-        state.settings.provider == LlmProvider.CLOUDFLARE_AI_GATEWAY ||
-        customUrl.contains("cloudflare.com", ignoreCase = true) ||
-        state.needsCloudflareAccountId ||
-        state.needsCloudflareGatewayId
-
-    val isCloudflareGateway = selectedProviderOverride == LlmProvider.CLOUDFLARE_AI_GATEWAY ||
-        state.settings.provider == LlmProvider.CLOUDFLARE_AI_GATEWAY ||
-        customUrl.contains("gateway.ai.cloudflare.com", ignoreCase = true) ||
-        state.needsCloudflareGatewayId
-
-    if (showCfIdDialog) {
-        AlertDialog(
-            onDismissRequest = { showCfIdDialog = false },
-            title = { Text("Требуется Cloudflare ID") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Обнаружен Cloudflare API. Укажите Account ID${if (isCloudflareGateway) " и Gateway ID" else ""} для подключения:",
-                        fontSize = 13.sp
-                    )
-                    OutlinedTextField(
-                        value = cfAccountId,
-                        onValueChange = { cfAccountId = it },
-                        label = { Text("Cloudflare Account ID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (isCloudflareGateway) {
-                        OutlinedTextField(
-                            value = cfGatewayId,
-                            onValueChange = { cfGatewayId = it },
-                            label = { Text("Cloudflare Gateway ID") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    showCfIdDialog = false
-                    val prov = selectedProviderOverride ?: if (isCloudflareGateway) LlmProvider.CLOUDFLARE_AI_GATEWAY else LlmProvider.CLOUDFLARE_WORKERS_AI
-                    onCheckKey(apiKey, customUrl, prov, cfAccountId, cfGatewayId)
-                }) { Text("Применить") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCfIdDialog = false }) { Text("Позже") }
-            }
-        )
-    }
 
     Column(
         modifier = Modifier
@@ -1765,7 +1343,7 @@ private fun SettingsTab(
         OutlinedTextField(
             value = apiKey,
             onValueChange = { apiKey = it; savedBanner = false },
-            label = { Text("API Key (Gemini / OpenAI / Cloudflare / Groq / OpenRouter / NVIDIA)") },
+            label = { Text("API Key (Arena AI / Gemini / OpenAI / Claude / Groq / OpenRouter / NVIDIA)") },
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
@@ -1774,7 +1352,7 @@ private fun SettingsTab(
         OutlinedTextField(
             value = customUrl,
             onValueChange = { customUrl = it; savedBanner = false },
-            label = { Text("Custom Base URL (необязательно, например Ollama или Cloudflare)") },
+            label = { Text("Custom Base URL (необязательно, напр. https://api.arena.ai/v1)") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
@@ -1783,73 +1361,31 @@ private fun SettingsTab(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
-                selected = selectedProviderOverride == null,
-                onClick = { selectedProviderOverride = null; savedBanner = false },
-                label = { Text("Авто-определение") }
+            AssistChip(
+                onClick = {
+                    customUrl = "https://api.arena.ai/v1"
+                    selectedModel = "arena-auto"
+                    savedBanner = false
+                    if (apiKey.isNotBlank()) onCheckKey(apiKey, "https://api.arena.ai/v1")
+                },
+                label = { Text("Arena AI (api.arena.ai/v1)", fontSize = 12.sp) }
             )
-            FilterChip(
-                selected = selectedProviderOverride == LlmProvider.CLOUDFLARE_WORKERS_AI,
-                onClick = { selectedProviderOverride = LlmProvider.CLOUDFLARE_WORKERS_AI; savedBanner = false },
-                label = { Text("Cloudflare Workers AI") }
+            AssistChip(
+                onClick = {
+                    customUrl = "https://onomeo.com/v1"
+                    savedBanner = false
+                    if (apiKey.isNotBlank()) onCheckKey(apiKey, "https://onomeo.com/v1")
+                },
+                label = { Text("Onomeo", fontSize = 12.sp) }
             )
-            FilterChip(
-                selected = selectedProviderOverride == LlmProvider.CLOUDFLARE_AI_GATEWAY,
-                onClick = { selectedProviderOverride = LlmProvider.CLOUDFLARE_AI_GATEWAY; savedBanner = false },
-                label = { Text("Cloudflare AI API") }
-            )
-        }
-
-        if (isCloudflareActive) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = if (cfAccountId.isBlank()) {
-                            "Обнаружен Cloudflare API — введите Account ID"
-                        } else {
-                            "Настройки Cloudflare"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (cfAccountId.isBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                    )
-                    OutlinedTextField(
-                        value = cfAccountId,
-                        onValueChange = { cfAccountId = it; savedBanner = false },
-                        label = { Text("Cloudflare Account ID") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                    if (isCloudflareGateway) {
-                        OutlinedTextField(
-                            value = cfGatewayId,
-                            onValueChange = { cfGatewayId = it; savedBanner = false },
-                            label = { Text("Cloudflare Gateway ID") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-                    }
-                }
-            }
         }
 
         OutlinedButton(
-            onClick = { onCheckKey(apiKey, customUrl, selectedProviderOverride, cfAccountId, cfGatewayId) },
+            onClick = { onCheckKey(apiKey, customUrl) },
             enabled = !state.isCheckingKey,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                if (state.isCheckingKey) "Определение сервиса..."
-                else if (apiKey.isBlank() && customUrl.isBlank() && selectedProviderOverride == null) "Использовать OpenCode Free (без ключа)"
-                else "Определить сервис и загрузить модели"
-            )
+            Text(if (state.isCheckingKey) "Определение сервиса..." else if (apiKey.isBlank() && customUrl.isBlank()) "Использовать OpenCode Free (без ключа)" else "Определить сервис и загрузить модели")
         }
 
         val tierColor = when (state.keyTier) {
@@ -1934,21 +1470,11 @@ private fun SettingsTab(
             onClick = {
                 val cleanKey = apiKey.trim()
                 val cleanUrl = customUrl.trim()
-                val cleanAcc = cfAccountId.trim()
-                val cleanGw = cfGatewayId.trim()
-                val targetProv = selectedProviderOverride ?: state.settings.provider
-                val keyOrUrlChanged = cleanKey != state.settings.apiKey ||
-                    cleanUrl != state.settings.customBaseUrl ||
-                    cleanAcc != state.settings.cloudflareAccountId ||
-                    cleanGw != state.settings.cloudflareGatewayId ||
-                    selectedProviderOverride != null
+                val keyOrUrlChanged = cleanKey != state.settings.apiKey || cleanUrl != state.settings.customBaseUrl
                 onSave(
                     state.settings.copy(
                         apiKey = cleanKey,
                         customBaseUrl = cleanUrl,
-                        cloudflareAccountId = cleanAcc,
-                        cloudflareGatewayId = cleanGw,
-                        provider = targetProv,
                         modelName = selectedModel.trim().ifEmpty { "gemini-4-hydrogen" },
                         autoApproveWrites = autoApprove,
                         showThoughts = showThoughts,
@@ -1956,7 +1482,7 @@ private fun SettingsTab(
                     )
                 )
                 if (keyOrUrlChanged) {
-                    onCheckKey(cleanKey, cleanUrl, selectedProviderOverride, cleanAcc, cleanGw)
+                    onCheckKey(cleanKey, cleanUrl)
                 }
                 savedBanner = true
             },
@@ -2052,19 +1578,16 @@ private class CodeSyntaxTransformation : VisualTransformation {
 
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        if (raw.length > 12_000) {
-            return TransformedText(text, OffsetMapping.Identity)
-        }
         val annotated = buildAnnotatedString {
             append(raw)
             numberRegex.findAll(raw).forEach { m ->
-                addStyle(SpanStyle(color = Color(0xFFC2410C)), m.range.first, m.range.last + 1)
+                addStyle(SpanStyle(color = Color(0xFFF78C6C)), m.range.first, m.range.last + 1)
             }
             keywordRegex.findAll(raw).forEach { m ->
-                addStyle(SpanStyle(color = Color(0xFF7C3AED), fontWeight = FontWeight.SemiBold), m.range.first, m.range.last + 1)
+                addStyle(SpanStyle(color = Color(0xFFC792EA), fontWeight = FontWeight.SemiBold), m.range.first, m.range.last + 1)
             }
             stringRegex.findAll(raw).forEach { m ->
-                addStyle(SpanStyle(color = Color(0xFF15803D)), m.range.first, m.range.last + 1)
+                addStyle(SpanStyle(color = Color(0xFFC3E88D)), m.range.first, m.range.last + 1)
             }
             commentRegex.findAll(raw).forEach { m ->
                 addStyle(SpanStyle(color = Color(0xFF6A737D)), m.range.first, m.range.last + 1)
